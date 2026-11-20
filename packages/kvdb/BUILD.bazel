@@ -1,4 +1,4 @@
-load("@rules_python//python:defs.bzl", "py_library", "py_test")
+load("@rules_python//python:defs.bzl", "py_binary", "py_library", "py_test")
 
 py_library(
     name = "kvdb",
@@ -11,5 +11,19 @@ py_test(
     name = "build_smoke_test",
     srcs = ["tests/build_smoke_test.py"],
     main = "tests/build_smoke_test.py",
+    deps = [":kvdb"],
+)
+
+py_test(
+    name = "core_e2e_test",
+    srcs = ["tests/test_core.py"],
+    main = "tests/test_core.py",
+    deps = [":kvdb"],
+)
+
+py_binary(
+    name = "latency_benchmark",
+    srcs = ["benchmarks/latency.py"],
+    main = "benchmarks/latency.py",
     deps = [":kvdb"],
 )
