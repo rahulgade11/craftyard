@@ -119,6 +119,9 @@ class Namespace:
     def set(self, key: Hashable, value: object, *, ttl: float | None = None) -> None:
         """Write a value by reference and start a new expiration deadline."""
         started = monotonic()
+        # Keep removed entries alive until the mutation and its metrics are complete.
+        # A value's finalizer can otherwise reenter the namespace during cleanup.
+        retired = []
         try:
             prior = self._entries.get(key)
             seconds = self._default_ttl if ttl is None else _positive_ttl(ttl, "ttl")
@@ -132,7 +135,7 @@ class Namespace:
                     if entry.deadline <= started
                 ]
                 for stored_key in expired:
-                    del self._entries[stored_key]
+                    retired.append(self._entries.pop(stored_key))
 
             deadline = started + seconds
             if deadline == started:
@@ -140,7 +143,7 @@ class Namespace:
             self._entries[key] = _Entry(value, deadline)
             self._entries.move_to_end(key)
             if len(self._entries) > self._capacity:
-                self._entries.popitem(last=False)
+                retired.append(self._entries.popitem(last=False))
                 self._metrics.capacity_evictions += 1
                 self._database_metrics.capacity_evictions += 1
         finally:

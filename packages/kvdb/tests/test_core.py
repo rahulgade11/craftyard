@@ -1,5 +1,6 @@
 """Exercise the database through its public API."""
 
+import gc
 import math
 import unittest
 from dataclasses import FrozenInstanceError
@@ -152,6 +153,24 @@ class CoreEndToEndTest(unittest.TestCase):
         self.assertEqual(a.metrics().capacity_evictions, 1)
         self.assertEqual(b.metrics().capacity_evictions, 0)
         self.assertEqual(db.metrics().capacity_evictions, 1)
+
+    def test_expiry_cleanup_does_not_delete_a_binding_refreshed_by_a_finalizer(self):
+        db = Database(default_capacity=2, default_ttl=1)
+        ns = db.create_namespace("expiry")
+
+        class RefreshOnRelease:
+            def __del__(self):
+                ns.set("companion", "refreshed")
+
+        ns.set("owner", RefreshOnRelease())
+        ns.set("companion", "original")
+        self.now += 1
+        ns.set("new", "inserted")
+        gc.collect()
+
+        self.assertEqual(ns.get("new"), "inserted")
+        self.assertEqual(ns.get("companion"), "refreshed")
+        self.assertEqual(db.metrics().capacity_evictions, 0)
 
     def test_metrics_polling_errors_and_immutable_snapshots(self):
         db = Database()
