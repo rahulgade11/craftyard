@@ -3,6 +3,6 @@ build --nosandbox_default_allow_network
 
 # Require the Linux sandbox in CI, with no fallback to local execution.
 build:hermetic --spawn_strategy=linux-sandbox
-test:hermetic --test_strategy=linux-sandbox
+test:hermetic --strategy=TestRunner=linux-sandbox
 test:hermetic --cache_test_results=no
 test --test_output=errors
