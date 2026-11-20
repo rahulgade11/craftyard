@@ -1,0 +1,31 @@
+name: Hermetic Bazel checks
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, ready_for_review]
+
+concurrency:
+  group: bazel-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  bazel:
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Test the CI helpers
+        run: python3 -m unittest discover -s tools/ci -v
+      - name: Fetch the pinned toolchains and dependencies
+        run: bazelisk --nosystem_rc --nohome_rc fetch //...
+      - name: Verify the Linux sandbox is available
+        run: python3 tools/ci/bazel_checks.py prepare-sandbox
+      - name: Build the repo without network access
+        run: python3 tools/ci/bazel_checks.py build-offline
+      - name: Test in the Linux sandbox
+        run: python3 tools/ci/bazel_checks.py test
