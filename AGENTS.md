@@ -18,8 +18,10 @@ Keep workflow steps to short commands. Put multi-step CI logic in testable Pytho
 | Prepare an implementation plan | [implementation-planning](https://github.com/rahulgade11/shared-agent-skills/blob/main/skills/implementation-planning/SKILL.md) |
 | Plan and execute dependency-ordered work | [project-workflow](https://github.com/rahulgade11/shared-agent-skills/blob/main/skills/project-workflow/SKILL.md) |
 | Create issues | [issue-creation](https://github.com/rahulgade11/shared-agent-skills/blob/main/skills/issue-creation/SKILL.md) |
-| Validate changes | [change-validation](https://github.com/rahulgade11/shared-agent-skills/blob/main/skills/change-validation/SKILL.md) |
+| Validate changes | [change-validation](https://github.com/rahulgade11/shared-agent-skills/blob/756ccaadea47528394dc5f0cef95849164910551/skills/change-validation/SKILL.md) |
 | Open or review a PR | [pr-creation](https://github.com/rahulgade11/shared-agent-skills/blob/main/skills/pr-creation/SKILL.md), [pr-review](https://github.com/rahulgade11/shared-agent-skills/blob/main/skills/pr-review/SKILL.md) |
+
+The validation skill links to the published revision in [shared-agent-skills PR #1](https://github.com/rahulgade11/shared-agent-skills/pull/1).
 
 ## First project
 
