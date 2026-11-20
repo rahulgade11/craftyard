@@ -45,18 +45,29 @@ class SandboxPreparationTest(unittest.TestCase):
 class OfflineBuildTest(unittest.TestCase):
     @patch("bazel_checks.shutil.which", return_value="/usr/bin/bazelisk")
     @patch("bazel_checks.subprocess.run")
-    def test_build_uses_a_fresh_network_namespace_and_a_new_bazel_process(self, run, which):
+    @patch(
+        "bazel_checks.subprocess.check_output",
+        side_effect=["/bazel/install\n", "/bazel/output\n"],
+    )
+    def test_build_reuses_prefetched_state_in_a_fresh_network_namespace(
+        self, info, run, which
+    ):
         build_without_network()
 
         which.assert_called_once_with("bazelisk")
+        self.assertEqual(
+            [call.args[0] for call in info.call_args_list],
+            [[*BAZEL, "info", "install_base"], [*BAZEL, "info", "output_base"]],
+        )
         args = run.call_args.args[0]
         self.assertEqual(args[:5], ["sudo", "unshare", "--net", "--", "setpriv"])
         self.assertIn("--clear-groups", args)
         self.assertEqual(
-            args[-9:],
+            args[-10:],
             [
                 "/usr/bin/bazelisk", "--nosystem_rc", "--nohome_rc", "--batch",
-                "build", "--config=hermetic", "--nofetch", "--repository_disable_download",
+                "--install_base=/bazel/install", "--output_base=/bazel/output",
+                "build", "--config=hermetic", "--repository_disable_download",
                 "//...",
             ],
         )

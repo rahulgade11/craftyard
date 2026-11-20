@@ -48,7 +48,16 @@ def build_without_network():
     if bazelisk is None:
         raise FileNotFoundError("bazelisk is required for the offline build")
 
+    install_base = subprocess.check_output(
+        [*BAZEL, "info", "install_base"], text=True
+    ).strip()
+    output_base = subprocess.check_output(
+        [*BAZEL, "info", "output_base"], text=True
+    ).strip()
+
     # Batch mode keeps the Bazel process inside the new network namespace.
+    # Reuse the fetched repositories and the runner's configured sandbox binary.
+    # Local repository setup can run here, but it cannot reach the network.
     subprocess.run(
         [
             "sudo", "unshare", "--net", "--",
@@ -56,7 +65,8 @@ def build_without_network():
             "--clear-groups", "--",
             "env", f"HOME={Path.home()}", f"PATH={os.environ['PATH']}",
             bazelisk, *BAZEL[1:], "--batch",
-            "build", "--config=hermetic", *OFFLINE, "//...",
+            f"--install_base={install_base}", f"--output_base={output_base}",
+            "build", "--config=hermetic", "--repository_disable_download", "//...",
         ],
         check=True,
     )
