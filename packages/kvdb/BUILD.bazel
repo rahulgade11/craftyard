@@ -1,0 +1,15 @@
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
+
+py_library(
+    name = "kvdb",
+    srcs = glob(["src/kvdb/**/*.py"]),
+    imports = ["src"],
+    visibility = ["//visibility:public"],
+)
+
+py_test(
+    name = "build_smoke_test",
+    srcs = ["tests/build_smoke_test.py"],
+    main = "tests/build_smoke_test.py",
+    deps = [":kvdb"],
+)

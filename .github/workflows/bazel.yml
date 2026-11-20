@@ -1,0 +1,30 @@
+name: Hermetic Bazel checks
+
+on:
+  pull_request:
+  push:
+
+permissions:
+  contents: read
+
+jobs:
+  bazel:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Fetch the pinned toolchains and dependencies
+        run: bazelisk --nosystem_rc --nohome_rc fetch --config=hermetic //...
+      - name: Build and test in the Linux sandbox
+        shell: bash
+        run: |
+          probe_dir="$(mktemp -d "${RUNNER_TEMP}/craftyard-host.XXXXXX")"
+          probe="$probe_dir/input"
+          printf 'host-only input\n' > "$probe"
+          test -r "$probe"
+          bazelisk --nosystem_rc --nohome_rc test --config=hermetic \
+            --nofetch --repository_disable_download \
+            --sandbox_block_path="$probe_dir" \
+            --test_env="CRAFTYARD_HOST_PROBE=$probe" \
+            //...
