@@ -19,42 +19,11 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+      - name: Test the CI helpers
+        run: python3 -m unittest discover -s tools/ci -v
       - name: Fetch the pinned toolchains and dependencies
         run: bazelisk --nosystem_rc --nohome_rc fetch //...
       - name: Verify the Linux sandbox is available
-        shell: bash
-        run: |
-          install_base="$(bazelisk --nosystem_rc --nohome_rc info install_base)"
-          sandbox="$install_base/linux-sandbox"
-          test -x "$sandbox"
-          if ! "$sandbox" /bin/true; then
-            # Ubuntu can restrict user namespaces. Limit the exception to this
-            # executable and require an extended attribute set by root.
-            if ! command -v setfattr >/dev/null; then
-              sudo apt-get update
-              sudo apt-get install -y attr
-            fi
-            sudo setfattr -n security.apparmor -v trusted "$sandbox"
-            sudo apparmor_parser -r <<EOF
-          abi <abi/4.0>,
-          include <tunables/global>
-          profile craftyard-bazel-linux-sandbox "$sandbox" xattrs=(security.apparmor="trusted") flags=(unconfined) {
-            userns,
-          }
-          EOF
-            "$sandbox" /bin/true
-            bazelisk --nosystem_rc --nohome_rc shutdown
-          fi
+        run: python3 tools/ci/bazel_checks.py prepare-sandbox
       - name: Build and test in the Linux sandbox
-        shell: bash
-        run: |
-          probe_dir="$(mktemp -d "${RUNNER_TEMP}/craftyard-host.XXXXXX")"
-          probe="$probe_dir/input"
-          printf 'host-only input\n' > "$probe"
-          test -r "$probe"
-          bazelisk --nosystem_rc --nohome_rc test --config=hermetic \
-            --nofetch --repository_disable_download \
-            --sandbox_block_path="$probe_dir" \
-            --test_env="CRAFTYARD_HOST_PROBE=$probe" \
-            --test_env="CRAFTYARD_HOST_NETNS=$(readlink /proc/self/ns/net)" \
-            //...
+        run: python3 tools/ci/bazel_checks.py test

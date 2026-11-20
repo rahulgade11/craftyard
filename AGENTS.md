@@ -6,6 +6,8 @@ Keep each Python project independently installable. Put reusable libraries under
 
 Run Bazel checks from the repository root using Bazelisk. Declare dependencies and test data on each target and use the workspace toolchain. Build and unit test actions must work with declared inputs and without network access. The Linux CI workflow enforces sandboxed execution. Use the `kvdb` targets as the starting point for new Python packages.
 
+Keep workflow steps to short commands. Put multi-step CI logic in testable Python functions under `tools/ci/` and verify them locally before triggering CI.
+
 ## Shared agent skills
 
 [Shared Agent Skills](https://github.com/rahulgade11/shared-agent-skills) is the source of truth for workflow instructions. Resolve each skill below from the shared checkout's `skills/<name>/SKILL.md`. Check `../shared-agent-skills` and `~/shared-agent-skills` for the checkout, or read the linked instructions through authenticated GitHub access. Follow the shared repo's README for installing skills into an agent's discovery directory.
