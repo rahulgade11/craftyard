@@ -25,5 +25,7 @@ jobs:
         run: bazelisk --nosystem_rc --nohome_rc fetch //...
       - name: Verify the Linux sandbox is available
         run: python3 tools/ci/bazel_checks.py prepare-sandbox
-      - name: Build and test in the Linux sandbox
+      - name: Build the repo without network access
+        run: python3 tools/ci/bazel_checks.py build-offline
+      - name: Test in the Linux sandbox
         run: python3 tools/ci/bazel_checks.py test

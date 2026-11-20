@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from bazel_checks import BAZEL, prepare_sandbox, run_hermetic_tests
+from bazel_checks import BAZEL, build_without_network, prepare_sandbox, run_hermetic_tests
 
 
 class SandboxPreparationTest(unittest.TestCase):
@@ -40,6 +40,27 @@ class SandboxPreparationTest(unittest.TestCase):
         self.assertEqual(run.call_args_list[3].args[0], ["/bazel/install/linux-sandbox", "/bin/true"])
         self.assertTrue(run.call_args_list[3].kwargs["check"])
         run.assert_called_with([*BAZEL, "shutdown"], check=True)
+
+
+class OfflineBuildTest(unittest.TestCase):
+    @patch("bazel_checks.shutil.which", return_value="/usr/bin/bazelisk")
+    @patch("bazel_checks.subprocess.run")
+    def test_build_uses_a_fresh_network_namespace_and_a_new_bazel_process(self, run, which):
+        build_without_network()
+
+        which.assert_called_once_with("bazelisk")
+        args = run.call_args.args[0]
+        self.assertEqual(args[:5], ["sudo", "unshare", "--net", "--", "setpriv"])
+        self.assertIn("--clear-groups", args)
+        self.assertEqual(
+            args[-9:],
+            [
+                "/usr/bin/bazelisk", "--nosystem_rc", "--nohome_rc", "--batch",
+                "build", "--config=hermetic", "--nofetch", "--repository_disable_download",
+                "//...",
+            ],
+        )
+        self.assertTrue(run.call_args.kwargs["check"])
 
 
 class HermeticTestInvocationTest(unittest.TestCase):
