@@ -21,6 +21,13 @@ class BuildSmokeTest(unittest.TestCase):
             with self.assertRaises(OSError):
                 Path(host_probe).read_bytes()
 
+    def test_ci_uses_a_separate_network_namespace(self):
+        host_network_namespace = os.environ.get("CRAFTYARD_HOST_NETNS")
+        if not host_network_namespace:
+            self.skipTest("Requires the Linux CI host network namespace")
+
+        self.assertNotEqual(os.readlink("/proc/self/ns/net"), host_network_namespace)
+
 
 if __name__ == "__main__":
     unittest.main()
