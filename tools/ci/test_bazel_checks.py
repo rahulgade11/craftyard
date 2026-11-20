@@ -47,7 +47,7 @@ class OfflineBuildTest(unittest.TestCase):
     @patch("bazel_checks.subprocess.run")
     @patch(
         "bazel_checks.subprocess.check_output",
-        side_effect=["/bazel/install\n", "/bazel/output\n"],
+        side_effect=["/bazel/install\n", "/bazel/output\n", "/bazel/repository-cache\n"],
     )
     def test_build_reuses_prefetched_state_in_a_fresh_network_namespace(
         self, info, run, which
@@ -57,17 +57,22 @@ class OfflineBuildTest(unittest.TestCase):
         which.assert_called_once_with("bazelisk")
         self.assertEqual(
             [call.args[0] for call in info.call_args_list],
-            [[*BAZEL, "info", "install_base"], [*BAZEL, "info", "output_base"]],
+            [
+                [*BAZEL, "info", "install_base"],
+                [*BAZEL, "info", "output_base"],
+                [*BAZEL, "info", "repository_cache"],
+            ],
         )
         args = run.call_args.args[0]
         self.assertEqual(args[:5], ["sudo", "unshare", "--net", "--", "setpriv"])
         self.assertIn("--clear-groups", args)
         self.assertEqual(
-            args[-10:],
+            args[-11:],
             [
                 "/usr/bin/bazelisk", "--nosystem_rc", "--nohome_rc", "--batch",
                 "--install_base=/bazel/install", "--output_base=/bazel/output",
                 "build", "--config=hermetic", "--repository_disable_download",
+                "--repository_cache=/bazel/repository-cache",
                 "//...",
             ],
         )

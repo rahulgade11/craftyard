@@ -54,6 +54,9 @@ def build_without_network():
     output_base = subprocess.check_output(
         [*BAZEL, "info", "output_base"], text=True
     ).strip()
+    repository_cache = subprocess.check_output(
+        [*BAZEL, "info", "repository_cache"], text=True
+    ).strip()
 
     # Batch mode keeps the Bazel process inside the new network namespace.
     # Reuse the fetched repositories and the runner's configured sandbox binary.
@@ -66,7 +69,8 @@ def build_without_network():
             "env", f"HOME={Path.home()}", f"PATH={os.environ['PATH']}",
             bazelisk, *BAZEL[1:], "--batch",
             f"--install_base={install_base}", f"--output_base={output_base}",
-            "build", "--config=hermetic", "--repository_disable_download", "//...",
+            "build", "--config=hermetic", "--repository_disable_download",
+            f"--repository_cache={repository_cache}", "//...",
         ],
         check=True,
     )
