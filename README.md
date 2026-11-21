@@ -102,8 +102,9 @@ completed UTC periods, using the build completion timestamp. It calculates
 p90, p95, and p99 directly from successful observations with the nearest-rank
 method, and suppresses percentiles below five samples. Each delta compares
 the preceding equivalent period; percent change is omitted if the preceding
-value is zero or unavailable. Failed and cancelled build steps are counted
-separately, and skipped steps are not observations.
+value is zero or unavailable. The period tables group failed and cancelled
+build steps under **Other outcomes**. The source table and CSV show each
+attempt's actual outcome. Skipped steps are not observations.
 
 The invocation series times the offline build command from launch to exit
 (including network namespace launch, excluding preparation). Older runs and
