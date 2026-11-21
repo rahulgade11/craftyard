@@ -28,6 +28,45 @@ def _number(item: dict, keys: tuple[str, ...]) -> float | None:
     return None
 
 
+def _valid_metrics(metrics: dict) -> bool:
+    """Require usable chart metrics while allowing explicit missing samples."""
+    if not isinstance(metrics, dict):
+        return False
+    for _, keys in METRICS[:-1]:
+        parent = metrics
+        if len(keys) == 2:
+            parent = metrics.get(keys[0])
+        key = keys[-1]
+        if not isinstance(parent, dict) or key not in parent:
+            return False
+        value = parent[key]
+        if key in ("ops_per_second", "hit_rate", "p95_upper_ms") and value is None:
+            continue
+        if _number(parent, (key,)) is None or (key == "hit_rate" and value > 1):
+            return False
+        if key in ("hits", "misses", "evictions") and type(value) is not int:
+            return False
+    return True
+
+
+def valid_chart_data(report: dict) -> bool:
+    """Check the fields used to draw a saved report, without requiring timing samples."""
+    end = _number(report, ("elapsed_seconds",))
+    if end is None or not _valid_metrics(report["totals"]):
+        return False
+    previous = 0
+    for row in report["intervals"]:
+        elapsed = _number(row, ("elapsed_seconds",))
+        if (
+            elapsed is None or not previous <= elapsed <= end
+            or _number(row, ("errors",)) is None or type(row["errors"]) is not int
+            or not _valid_metrics(row.get("database"))
+        ):
+            return False
+        previous = elapsed
+    return True
+
+
 def _plot(reports: list[dict], title: str, keys: tuple[str, ...]) -> str:
     """Plot sampled values on common elapsed-time axes, leaving gaps for missing data."""
     series = []

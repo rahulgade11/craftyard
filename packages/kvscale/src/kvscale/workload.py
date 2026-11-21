@@ -119,7 +119,10 @@ def run(config: Config, run_id: str, *, clock=perf_counter) -> dict:
     shadow = [{} for _ in names]
     expected_evictions = [0 for _ in names]
     rng = Random(config.seed)
-    padding = bytes(config.payload_size - 1)
+    try:
+        padding = bytes(config.payload_size - 1)
+    except (OverflowError, MemoryError) as error:
+        raise ValueError("payload-size cannot be allocated") from error
     initial = previous = [db.metrics(), *(handle.metrics() for handle in handles)]
     intervals = []
     errors = []

@@ -7,7 +7,7 @@ from pathlib import Path
 import sys
 from uuid import uuid4
 
-from .dashboard import render
+from .dashboard import render, valid_chart_data
 from .workload import Config, SCHEMA_VERSION, WORKLOADS, run
 
 
@@ -51,10 +51,8 @@ def _read_report(path: Path) -> dict:
         any(type(report.get(key)) is not kind for key, kind in fields.items())
         or not report["run_id"]
         or report.get("status") not in ("complete", "partial")
-        or type(report.get("elapsed_seconds")) not in (int, float)
         or not report["intervals"]
-        or any(not isinstance(row, dict) or not isinstance(row.get("database"), dict)
-               for row in report["intervals"])
+        or not valid_chart_data(report)
     ):
         raise ValueError(f"{path}: incomplete saved report")
     return report
@@ -81,8 +79,13 @@ def main(argv: list[str] | None = None) -> int:
         config.validate()
         run_id = uuid4().hex
         directory = root / (args.output_dir or Path("kv-scale-results") / run_id)
+        if directory.exists():
+            raise FileExistsError(f"output directory already exists: {directory}")
+        try:
+            report = run(config, run_id)
+        except MemoryError as error:
+            raise ValueError("workload exceeds available memory") from error
         directory.mkdir(parents=True, exist_ok=False)
-        report = run(config, run_id)
         _save(directory / "report.json", json.dumps(report, indent=2, allow_nan=False) + "\n")
         _save(directory / "dashboard.html", render([report]))
         print(f'{report["status"]}: {directory / "report.json"} and {directory / "dashboard.html"}')

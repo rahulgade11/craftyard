@@ -87,10 +87,12 @@ class ScaleTest(unittest.TestCase):
     def test_unrepresentable_payload_leaves_no_artifacts(self):
         """Reject a payload larger than the platform can represent."""
         with tempfile.TemporaryDirectory() as temp, redirect_stderr(io.StringIO()):
-            output = Path(temp) / "bad"
-            flags = ["run", "--payload-size", str(sys.maxsize + 2), "--output-dir", str(output)]
-            self.assertEqual(main(flags), 2)
-            self.assertFalse(output.exists())
+            for size in (sys.maxsize, sys.maxsize + 2):
+                with self.subTest(size=size):
+                    output = Path(temp) / str(size)
+                    flags = ["run", "--payload-size", str(size), "--output-dir", str(output)]
+                    self.assertEqual(main(flags), 2)
+                    self.assertFalse(output.exists())
 
     def test_partial_report_and_escaped_labels(self):
         """Mark a failed run, preserve sampled data, and escape report strings."""
@@ -128,12 +130,24 @@ class ScaleTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp, redirect_stderr(io.StringIO()):
             root = Path(temp)
             good = root / "good.json"
-            good.write_text(json.dumps(run(Config(), "good")), encoding="utf-8")
+            report = run(Config(), "good")
+            good.write_text(json.dumps(report), encoding="utf-8")
             corrupt = root / "corrupt.json"
-            corrupt.write_text('{"schema_version":1,"intervals":[],"totals":null}', encoding="utf-8")
-            output = root / "comparison.html"
-            self.assertEqual(main(["compare", str(good), str(corrupt), "--output", str(output)]), 2)
-            self.assertFalse(output.exists())
+            row = report["intervals"][0]
+            variants = {
+                "missing summary": {"schema_version": 1, "intervals": [], "totals": None},
+                "missing samples": {**report, "intervals": [{"database": {}}]},
+                "invalid hit rate": {**report, "intervals": [
+                    {**row, "database": {**row["database"], "hit_rate": 2}},
+                ]},
+                "invalid time": {**report, "intervals": [{**row, "elapsed_seconds": -1}]},
+            }
+            for name, invalid in variants.items():
+                with self.subTest(name=name):
+                    output = root / f"{name}.html"
+                    corrupt.write_text(json.dumps(invalid), encoding="utf-8")
+                    self.assertEqual(main(["compare", str(good), str(corrupt), "--output", str(output)]), 2)
+                    self.assertFalse(output.exists())
 
 
 if __name__ == "__main__":
