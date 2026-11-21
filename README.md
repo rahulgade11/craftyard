@@ -43,6 +43,46 @@ Custom settings are reported as non-baseline. Capacity and samples must be
 positive integers; warmups may be zero. Targets must be positive finite
 numbers in milliseconds. Invalid options exit with status 2 before timing.
 
+## KV scale client
+
+Run the client in the same process as `kvdb`. It writes `report.json` and a
+self-contained `dashboard.html` to a new directory. No server is required.
+
+```sh
+bazelisk run //packages/kvscale:scale -- run --preset smoke --output-dir /tmp/kv-smoke
+bazelisk run //packages/kvscale:scale -- run --workload write-heavy \
+  --namespaces 8 --capacity 256 --keys 512 --payload-size 128 \
+  --operations 20000 --sample-every 1000 --seed 42 --output-dir /tmp/kv-medium
+bazelisk run //packages/kvscale:scale -- run --workload capacity-pressure \
+  --namespaces 16 --capacity 512 --keys 2048 --payload-size 256 \
+  --operations 100000 --sample-every 5000 --seed 42 --output-dir /tmp/kv-large
+bazelisk run //packages/kvscale:scale -- compare \
+  /tmp/kv-medium/report.json /tmp/kv-large/report.json --output /tmp/kv-comparison.html
+```
+
+Open a run's `dashboard.html` or the comparison file in a browser. Saved
+reports are independent of the in-memory database. Use unused output paths
+for each run; existing output is not overwritten. With no path, `run` creates
+`kv-scale-results/<run-id>` under the invocation directory. To install the CLI
+with Python 3.11+, install both projects with
+`python3 -m pip install ./packages/kvdb ./packages/kvscale`, then use `kv-scale`.
+
+The smoke preset attempts 200 operations. Read-heavy and write-heavy target
+an 80/20 mix; capacity-pressure cycles writes through more keys than capacity.
+Keep the same seed and workload settings for comparisons. Increase namespaces,
+keys, or operation count to step up load. Namespaces begin empty and use a
+24-hour TTL so these runs primarily measure load and eviction, not expiration.
+
+The JSON contains database and per-namespace intervals and final raw metrics
+snapshots. Throughput is measured calls per elapsed second, including client
+overhead. Hit rate is hits divided by hits plus misses for the interval; an
+empty interval is missing, not zero. Latency is in milliseconds: read and write
+p95 values are upper bounds from the delta of the database's histogram buckets.
+If there are no samples or p95 lies in the overflow bucket, the dashboard
+shows a gap. Expected misses and capacity evictions aren't errors. A failed
+correctness check stops the run and labels its artifacts `partial` (exit 1).
+Invalid input or an artifact error exits 2. No timing is a CI threshold.
+
 ## Hermetic builds and tests
 
 Bazel is the repository's standard build and test entry point. Declare source files, dependencies, and runtime data in the target's `BUILD.bazel` file. Pass any required environment variables explicitly. Builds and unit tests must work without a developer's virtual environment, home directory files, or live network services. Package metadata stays with each package for standard Python distribution.

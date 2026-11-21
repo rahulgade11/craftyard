@@ -1,0 +1,21 @@
+load("@rules_python//python:defs.bzl", "py_binary", "py_library", "py_test")
+
+py_library(
+    name = "kvscale",
+    srcs = glob(["src/kvscale/*.py"]),
+    imports = ["src"],
+    deps = ["//packages/kvdb"],
+)
+
+py_binary(
+    name = "scale",
+    srcs = ["scale.py"],
+    deps = [":kvscale"],
+)
+
+py_test(
+    name = "scale_test",
+    srcs = ["tests/scale_test.py"],
+    main = "tests/scale_test.py",
+    deps = [":kvscale"],
+)

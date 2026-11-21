@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "craftyard-kvscale"
+version = "0.1.0"
+description = "Local scale workloads and offline reports for Craftyard KV"
+requires-python = ">=3.11"
+dependencies = ["craftyard-kvdb==0.1.0"]
+
+[project.scripts]
+kv-scale = "kvscale.run:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
