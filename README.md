@@ -83,6 +83,11 @@ shows a gap. Expected misses and capacity evictions aren't errors. A failed
 correctness check stops the run and labels its artifacts `partial` (exit 1).
 Invalid input or an artifact error exits 2. No timing is a CI threshold.
 
+Run `bazelisk test //packages/kvscale:scale_baseline_test` to check the CLI
+against the three workloads above. The full CI test suite also runs this
+baseline. It checks fixed-seed operation and eviction counts, report totals,
+and the offline comparison, not machine-dependent throughput or latency.
+
 ## Hermetic builds and tests
 
 Bazel is the repository's standard build and test entry point. Declare source files, dependencies, and runtime data in the target's `BUILD.bazel` file. Pass any required environment variables explicitly. Builds and unit tests must work without a developer's virtual environment, home directory files, or live network services. Package metadata stays with each package for standard Python distribution.

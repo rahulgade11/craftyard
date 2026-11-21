@@ -19,3 +19,12 @@ py_test(
     main = "tests/scale_test.py",
     deps = [":kvscale"],
 )
+
+py_test(
+    name = "scale_baseline_test",
+    size = "small",
+    srcs = ["tests/scale_baseline_test.py"],
+    args = ["$(rootpath :scale)"],
+    data = [":scale"],
+    main = "tests/scale_baseline_test.py",
+)
