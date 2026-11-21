@@ -5,7 +5,21 @@ import unittest
 from dataclasses import FrozenInstanceError
 from unittest.mock import patch
 
-from kvdb import Database, TransactionError
+from kvdb import CapacityError, Database, TransactionError
+
+
+class _CallbackKey:
+    """Invoke a one-shot callback without changing the key's hash."""
+
+    callback = None
+
+    def __hash__(self):
+        """Run the armed callback and return a stable hash."""
+        callback = self.callback
+        self.callback = None
+        if callback is not None:
+            callback()
+        return 42
 
 
 class TransactionEndToEndTest(unittest.TestCase):
@@ -137,6 +151,114 @@ class TransactionEndToEndTest(unittest.TestCase):
         a.begin()
         self.assertEqual(a.get(key), "original")
         a.commit()
+
+    def test_key_callback_cannot_begin_during_set(self):
+        """Keep a rejected write out of both the committed and pending maps."""
+        db = Database(default_capacity=1)
+        ns = db.create_namespace("a")
+        ns.set("victim", "original")
+        key = _CallbackKey()
+        key.callback = ns.begin
+        with self.assertRaises(TransactionError):
+            ns.set(key, "unexpected")
+        self.assertEqual(ns.metrics().write_latency.sample_count, 2)
+        ns.begin()
+        self.assertEqual(ns.get("victim"), "original")
+        self.assert_missing(ns, key)
+        ns.rollback()
+        self.assert_missing(ns, key)
+        self.assertEqual(db.metrics().capacity_evictions, 0)
+
+    def test_key_callback_cannot_finish_during_set(self):
+        """Keep transaction ownership and publish the eventual eviction once."""
+        for finish_name in ("commit", "rollback"):
+            with self.subTest(finish=finish_name):
+                db = Database(default_capacity=1)
+                ns = db.create_namespace("a")
+                ns.set("victim", "original")
+                ns.begin()
+                key = _CallbackKey()
+                key.callback = getattr(ns, finish_name)
+                with self.assertRaises(TransactionError):
+                    ns.set(key, "pending")
+                self.assertEqual(ns.metrics().write_latency.sample_count, 2)
+                self.assertEqual(ns.get("victim"), "original")
+                self.assert_missing(ns, key)
+                ns.set(key, "pending")
+                self.assert_missing(ns, "victim")
+                self.assertEqual(db.metrics().capacity_evictions, 0)
+                ns.commit()
+                self.assertEqual(ns.get(key), "pending")
+                self.assertEqual(ns.metrics().capacity_evictions, 1)
+                self.assertEqual(db.metrics().capacity_evictions, 1)
+
+    def test_snapshot_rejects_owner_entry_operations(self):
+        """Prevent callbacks from changing snapshot bindings or read recency."""
+        for operation in ("delete", "get", "set"):
+            with self.subTest(operation=operation):
+                db = Database()
+                a = db.create_namespace("a")
+                b = db.create_namespace("b")
+                a.set("victim", "original")
+                key = _CallbackKey()
+                a.set(key, "keep")
+                args = ("victim", "replacement") if operation == "set" else ("victim",)
+                key.callback = lambda: getattr(a, operation)(*args)
+                with self.assertRaises(TransactionError):
+                    a.begin()
+                self.assertEqual(a.get("victim"), "original")
+                key.callback = lambda: b.set("independent", True)
+                a.begin()
+                self.assertEqual(a.get("victim"), "original")
+                a.rollback()
+                self.assertTrue(b.get("independent"))
+
+    def test_name_callback_cannot_begin_during_admission(self):
+        """Reject a callback begin and leave the namespace reservation untouched."""
+        db = Database(default_capacity=1, max_reserved_entries=2)
+        ns = db.create_namespace("a")
+        key = _CallbackKey()
+        key.callback = ns.begin
+
+        class CallbackName(str):
+            """Run the same one-shot callback from a namespace name."""
+
+            def __hash__(self):
+                """Keep the string hash after running the callback."""
+                hash(key)
+                return super().__hash__()
+
+        with self.assertRaises(TransactionError):
+            db.create_namespace(CallbackName("b"))
+        ns.begin()
+        ns.rollback()
+        b = db.create_namespace(CallbackName("b"))
+        b.set("key", "admitted")
+        self.assertEqual(b.get("key"), "admitted")
+        with self.assertRaises(CapacityError):
+            db.create_namespace("c")
+
+    def test_name_callback_cannot_reenter_admission(self):
+        """Reject recursive admission during final insertion and recover capacity."""
+        db = Database(default_capacity=1, max_reserved_entries=1)
+        hashes = 0
+
+        class CallbackName(str):
+            """Attempt another reservation from dictionary insertion."""
+
+            def __hash__(self):
+                """Reenter on the second hash, after the outer capacity check."""
+                nonlocal hashes
+                hashes += 1
+                if hashes == 2:
+                    db.create_namespace("inner")
+                return super().__hash__()
+
+        with self.assertRaises(TransactionError):
+            db.create_namespace(CallbackName("outer"))
+        db.create_namespace("outer")
+        with self.assertRaises(CapacityError):
+            db.create_namespace("inner")
 
     def test_rollback_restores_bindings_not_mutations_to_values(self):
         """Keep reference semantics when a transaction rolls back."""
@@ -342,6 +464,51 @@ class TransactionEndToEndTest(unittest.TestCase):
                 gc.collect()
                 self.assertEqual(observed, expected)
                 self.assertEqual(ns.get("live"), "from finalizer")
+
+    def test_entry_removal_releases_stored_key_and_value_after_metrics(self):
+        """Allow key and value finalizers to start transactions after removal."""
+        for operation in ("set", "delete", "get"):
+            with self.subTest(operation=operation):
+                ns = Database(default_capacity=1, default_ttl=1).create_namespace("a")
+                observed = []
+
+                def observe(kind):
+                    """Capture completed metrics, then verify the slot is free."""
+                    snapshot = ns.metrics()
+                    ns.begin()
+                    ns.rollback()
+                    observed.append(
+                        (kind, snapshot.read_latency.sample_count,
+                         snapshot.write_latency.sample_count, snapshot.capacity_evictions)
+                    )
+
+                class StoredKey(str):
+                    """Allow a plain string lookup to remove the stored key object."""
+
+                    def __del__(self):
+                        """Observe key release."""
+                        observe("key")
+
+                class StoredValue:
+                    """Observe release independently of the key."""
+
+                    def __del__(self):
+                        """Observe value release."""
+                        observe("value")
+
+                ns.set(StoredKey("victim"), StoredValue())
+                if operation == "set":
+                    ns.set("new", True)
+                    counts = (0, 2, 1)
+                elif operation == "delete":
+                    self.assertTrue(ns.delete("victim"))
+                    counts = (0, 2, 0)
+                else:
+                    self.now += 1
+                    self.assert_missing(ns, "victim")
+                    counts = (1, 1, 0)
+                gc.collect()
+                self.assertCountEqual(observed, [("key", *counts), ("value", *counts)])
 
 
 if __name__ == "__main__":

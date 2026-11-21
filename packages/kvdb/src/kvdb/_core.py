@@ -42,6 +42,8 @@ def _positive_ttl(value: float, name: str) -> float:
 
 @dataclass(frozen=True, slots=True)
 class _Entry:
+    # Retain the stored key as well as the value when a lookup removes an entry.
+    key: Hashable
     value: object
     deadline: float
 
@@ -61,11 +63,18 @@ class _TransactionSlot:
 
     active: _Transaction | None = None
     starting: bool = False
+    admitting: bool = False
+    entry_operations: int = 0
 
     @property
     def busy(self) -> bool:
         """Report whether a transaction owns or is acquiring the slot."""
         return self.starting or self.active is not None
+
+    def check_transition(self) -> None:
+        """Reject lifecycle changes while an entry or name operation is in flight."""
+        if self.entry_operations or self.admitting:
+            raise TransactionError("cannot change transactions during a database operation")
 
 
 class Database:
@@ -101,6 +110,18 @@ class Database:
         """Reserve capacity and return a new namespace handle."""
         if self._transactions.busy:
             raise TransactionError("cannot create a namespace during a transaction")
+        if self._transactions.admitting:
+            raise TransactionError("cannot create a namespace during namespace admission")
+        self._transactions.admitting = True
+        try:
+            return self._admit_namespace(name, default_ttl=default_ttl, capacity=capacity)
+        finally:
+            self._transactions.admitting = False
+
+    def _admit_namespace(
+        self, name: str, *, default_ttl: float | None, capacity: int | None
+    ) -> "Namespace":
+        """Validate and reserve a namespace while holding the admission guard."""
         if not isinstance(name, str) or not name:
             raise ValueError("namespace name must be a nonempty string")
         if name in self._namespaces:
@@ -148,17 +169,20 @@ class Namespace:
         self._metrics = _Metrics()
         self._database_metrics = database_metrics
         self._transactions = transactions
+        self._entries_busy = False
 
     def begin(self) -> None:
-        """Begin a transaction if no namespace on this database owns one."""
+        """Begin a transaction outside in-flight operations."""
         if self._transactions.busy:
             raise TransactionError("a transaction is already active")
-        # Copying the map can invoke key hashing. Do not allow a nested begin
-        # to claim the slot before the working copy is ready.
+        self._transactions.check_transition()
+        # Copying may hash user keys. Keep callbacks from modifying this map.
         self._transactions.starting = True
+        self._entries_busy = True
         try:
             self._transactions.active = _Transaction(self._entries, self._entries.copy())
         finally:
+            self._entries_busy = False
             self._transactions.starting = False
 
     def commit(self) -> None:
@@ -178,6 +202,7 @@ class Namespace:
 
     def _finish_transaction(self, *, commit: bool) -> None:
         """Finalize the owning transaction before releasing either entry map."""
+        self._transactions.check_transition()
         transaction = self._owned_transaction()
         if transaction is None:
             raise TransactionError("this namespace does not own an active transaction")
@@ -189,6 +214,24 @@ class Namespace:
         self._transactions.active = None
         del transaction
 
+    def _start_entry_operation(self, *, read: bool) -> float:
+        """Guard the entry map and block transaction transitions on its database."""
+        started = monotonic()
+        if self._entries_busy:
+            self._record_latency(started, read=read)
+            raise TransactionError("cannot reenter an entry operation on this namespace")
+        self._entries_busy = True
+        self._transactions.entry_operations += 1
+        return started
+
+    def _end_entry_operation(self, started: float, *, read: bool) -> None:
+        """Record latency and release guards before the caller drops retired entries."""
+        try:
+            self._record_latency(started, read=read)
+        finally:
+            self._transactions.entry_operations -= 1
+            self._entries_busy = False
+
     def _record_latency(self, started: float, *, read: bool) -> None:
         seconds = monotonic() - started
         self._metrics.record_latency(read=read, seconds=seconds)
@@ -196,10 +239,10 @@ class Namespace:
 
     def set(self, key: Hashable, value: object, *, ttl: float | None = None) -> None:
         """Write a value by reference and start a new expiration deadline."""
-        started = monotonic()
         # Keep removed entries alive until the mutation and its metrics are complete.
-        # A value's finalizer can otherwise reenter the namespace during cleanup.
+        # Key and value finalizers can otherwise reenter during cleanup.
         retired = []
+        started = self._start_entry_operation(read=False)
         try:
             transaction = self._owned_transaction()
             entries = self._entries if transaction is None else transaction.entries
@@ -216,12 +259,16 @@ class Namespace:
                 ]
                 for stored_key in expired:
                     retired.append(entries.pop(stored_key))
+                if prior is not None and prior.deadline <= started:
+                    prior = None
 
             deadline = started + seconds
             if deadline == started:
                 deadline = nextafter(started, inf)
-            entries[key] = _Entry(value, deadline)
-            entries.move_to_end(key)
+            stored_key = key if prior is None else prior.key
+            if prior is not None:
+                entries.move_to_end(key)
+            entries[key] = _Entry(stored_key, value, deadline)
             if len(entries) > self._capacity:
                 retired.append(entries.popitem(last=False))
                 if transaction is None:
@@ -230,11 +277,11 @@ class Namespace:
                 else:
                     transaction.capacity_evictions += 1
         finally:
-            self._record_latency(started, read=False)
+            self._end_entry_operation(started, read=False)
 
     def get(self, key: Hashable) -> object:
         """Return a live value or raise ``KeyError``."""
-        started = monotonic()
+        started = self._start_entry_operation(read=True)
         try:
             transaction = self._owned_transaction()
             entries = self._entries if transaction is None else transaction.entries
@@ -251,18 +298,18 @@ class Namespace:
             self._database_metrics.cache_hits += 1
             return entry.value
         finally:
-            self._record_latency(started, read=True)
+            self._end_entry_operation(started, read=True)
 
     def delete(self, key: Hashable) -> bool:
         """Remove a binding, reporting whether the removed entry was live."""
-        started = monotonic()
+        started = self._start_entry_operation(read=False)
         try:
             transaction = self._owned_transaction()
             entries = self._entries if transaction is None else transaction.entries
             entry = entries.pop(key, None)
             return entry is not None and entry.deadline > started
         finally:
-            self._record_latency(started, read=False)
+            self._end_entry_operation(started, read=False)
 
     def metrics(self) -> MetricsSnapshot:
         """Return cumulative metrics for this namespace."""
