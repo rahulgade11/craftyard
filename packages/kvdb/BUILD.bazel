@@ -21,6 +21,13 @@ py_test(
     deps = [":kvdb"],
 )
 
+py_test(
+    name = "transaction_e2e_test",
+    srcs = ["tests/test_transactions.py"],
+    main = "tests/test_transactions.py",
+    deps = [":kvdb"],
+)
+
 py_binary(
     name = "latency_benchmark",
     srcs = ["benchmarks/latency.py"],
