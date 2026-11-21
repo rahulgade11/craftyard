@@ -1,4 +1,4 @@
-"""Measure core API latency with `bazelisk run //packages/kvdb:latency_benchmark`."""
+"""Measure core and transaction latency with `bazelisk run //packages/kvdb:latency_benchmark`."""
 
 import math
 import platform
@@ -47,10 +47,10 @@ def measure(operation, *, miss=False):
     return tuple(samples[math.ceil(p * SAMPLES) - 1] / 1_000_000 for p in (.50, .95, .99))
 
 
-def main() -> int:
-    print(f"Hardware: {hardware()}")
-    print(f"Python: {platform.python_implementation()} {platform.python_version()}")
-    print(f"Core mode: {WARMUP:,} warmups and {SAMPLES:,} measured calls per workload")
+def benchmark(*, transaction: bool) -> bool:
+    """Measure one mode; exclude setup, begin, and commit from call latency."""
+    mode = "Transaction" if transaction else "Core"
+    print(f"\n{mode} mode: {WARMUP:,} warmups and {SAMPLES:,} measured calls per workload")
     print(f"{'Workload':<24} {'p50 (ms)':>10} {'p95 (ms)':>10} {'p99 (ms)':>10} {'Target (ms)':>12}")
 
     met_targets = True
@@ -63,6 +63,8 @@ def main() -> int:
         ns = Database().create_namespace("benchmark")
         for key in range(CAPACITY):
             ns.set(key, VALUE)
+        if transaction:
+            ns.begin()
         if name == "hot hit":
             p50, p95, p99 = measure(lambda i: ns.get(i % CAPACITY))
         elif name == "miss":
@@ -71,12 +73,26 @@ def main() -> int:
             p50, p95, p99 = measure(lambda i: ns.set(i % CAPACITY, VALUE))
         else:
             p50, p95, p99 = measure(lambda i: ns.set(CAPACITY + i, VALUE))
+            if transaction and ns.metrics().capacity_evictions != 0:
+                raise AssertionError("insert workload published pending evictions")
+        if transaction:
+            ns.commit()
+        if name == "insert at capacity":
             if ns.metrics().capacity_evictions != WARMUP + SAMPLES:
                 raise AssertionError("insert workload did not stay at capacity")
         met_targets &= p95 <= target
         print(f"{name:<24} {p50:10.6f} {p95:10.6f} {p99:10.6f} {target:12.3f}")
     print(f"Provisional p95 targets: {'met' if met_targets else 'not met'}")
-    return 0 if met_targets else 1
+    return met_targets
+
+
+def main() -> int:
+    """Report platform and latency for both modes."""
+    print(f"Hardware: {hardware()}")
+    print(f"Python: {platform.python_implementation()} {platform.python_version()}")
+    core = benchmark(transaction=False)
+    transaction = benchmark(transaction=True)
+    return 0 if core and transaction else 1
 
 
 if __name__ == "__main__":
