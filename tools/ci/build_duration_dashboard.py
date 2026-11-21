@@ -30,7 +30,7 @@ class Observation:
     completed_at: datetime
     run_id: int
     attempt: int
-    commit: str
+    head_sha: str
     runner: str
     outcome: str
     seconds: float
@@ -63,7 +63,10 @@ def api_pages(endpoint: str, key: str) -> list[dict]:
 
 def invocation_time(endpoint: str) -> float | None:
     """Read the timing marker without storing job logs in the dashboard."""
-    result = gh_read(endpoint)
+    # Actions logs may contain ANSI sequences. Allow them only in captured output.
+    result = gh_read("--allow-escape-sequences", endpoint)
+    if result.returncode and "unknown flag: --allow-escape-sequences" in result.stderr:
+        result = gh_read(endpoint)  # Older gh versions did not filter these logs.
     if result.returncode:
         if "(HTTP 404)" in result.stderr or "(HTTP 410)" in result.stderr:
             return None
@@ -187,7 +190,7 @@ def render(rows: list[Observation], now: datetime, repo: str) -> str:
         exact = f"{row.invocation_seconds:.3f} s" if row.invocation_seconds is not None else "Not recorded"
         attempts.append(
             f'<tr><td>{row.completed_at:%Y-%m-%d %H:%M:%S}Z</td><td><a href="{url}">{row.run_id} / {row.attempt}</a></td>'
-            f'<td title="{escape(row.commit)}">{escape(row.commit[:12])}</td><td>{escape(row.runner)}</td>'
+            f'<td title="{escape(row.head_sha)}">{escape(row.head_sha[:12])}</td><td>{escape(row.runner)}</td>'
             f'<td>{escape(row.outcome)}</td><td>{row.seconds:.2f} s</td><td>{exact}</td></tr>'
         )
     source_rows = "".join(attempts) or '<tr><td colspan="7">No completed build steps in this history.</td></tr>'
@@ -216,7 +219,7 @@ nearest rank, and at least {MIN_SAMPLES} samples. Changes compare completed UTC 
 {step_tables}</details>
 <details id="source"><summary>Source build attempts ({len(rows)})</summary>
 <div class="table"><table><caption>Build attempts</caption>
-<thead><tr><th>Completed UTC</th><th>Run / attempt</th><th>Commit</th><th>Runner</th><th>Outcome</th><th>Step duration</th><th>Invocation duration</th></tr></thead>
+<thead><tr><th>Completed UTC</th><th>Run / attempt</th><th>Workflow head SHA</th><th>Runner</th><th>Outcome</th><th>Step duration</th><th>Invocation duration</th></tr></thead>
 <tbody>{source_rows}</tbody></table></div></details>
 </main></html>"""
 

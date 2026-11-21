@@ -109,8 +109,10 @@ The invocation series times the offline build command from launch to exit
 (including network namespace launch, excluding preparation). Older runs and
 runs without retained timing logs show only the GitHub build step duration,
 which includes the wrapper. The two series are never mixed. The CSV keeps
-both measurements when available, plus the commit, run, attempt, runner
-labels, and step outcome. Regenerating deduplicates run attempts and reads
+both measurements when available, plus the workflow head SHA, run, attempt,
+runner labels, and step outcome. On pull requests the head SHA identifies
+the source branch revision, not the temporary merge commit checked out by CI.
+Regenerating deduplicates run attempts and reads
 available data from the past four calendar months plus the current month.
 
 To refresh without Actions, authenticate `gh` with read access to the repo

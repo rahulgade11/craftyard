@@ -68,10 +68,12 @@ class DashboardStatisticsTest(unittest.TestCase):
             self.assertIn("&lt;text&gt;", html)
             self.assertIn("ubuntu &amp; linux", html)
             self.assertIn("/actions/runs/99/attempts/1", html)
+            self.assertIn("Workflow head SHA", html)
             with (root / "observations.csv").open(encoding="utf-8") as input_file:
                 exported = list(csv.DictReader(input_file))
             self.assertEqual((exported[-1]["outcome"], exported[-1]["seconds"]), ("failure", "9"))
             self.assertEqual(exported[-1]["invocation_seconds"], "")
+            self.assertEqual(exported[-1]["head_sha"], "<text>")
 
 
 class GithubIngestionTest(unittest.TestCase):
@@ -118,12 +120,23 @@ class GithubIngestionTest(unittest.TestCase):
         self.assertEqual(api_pages("example", "items"), [1, 2])
         read.assert_called_once_with("--paginate", "--slurp", "example?per_page=100")
         marker = "2024-03-03T10:00:00Z craftyard-offline-build-seconds: 7.250000\n"
-        read.return_value = subprocess.CompletedProcess([], 0, "noise\n" + marker, "")
+        read.return_value = subprocess.CompletedProcess([], 0, "\x1b[32mBazel\x1b[0m\n" + marker, "")
         self.assertEqual(invocation_time("logs"), 7.25)
+        read.assert_called_with("--allow-escape-sequences", "logs")
         read.return_value = subprocess.CompletedProcess([], 0, marker * 2, "")
         self.assertIsNone(invocation_time("logs"))
         read.return_value = subprocess.CompletedProcess([], 1, "", "gh: Not Found (HTTP 404)")
         self.assertIsNone(invocation_time("logs"))
+
+    @patch("build_duration_dashboard.gh_read")
+    def test_timing_with_older_github_cli(self, read):
+        """Retry without the escape option on a CLI that does not recognize it."""
+        read.side_effect = [
+            subprocess.CompletedProcess([], 1, "", "unknown flag: --allow-escape-sequences"),
+            subprocess.CompletedProcess([], 0, "craftyard-offline-build-seconds: 4.000000\n", ""),
+        ]
+        self.assertEqual(invocation_time("logs"), 4.0)
+        read.assert_called_with("logs")
 
     @patch("build_duration_dashboard.gh_read")
     def test_private_scope_fails_closed(self, read):
