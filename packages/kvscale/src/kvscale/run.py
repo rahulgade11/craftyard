@@ -34,11 +34,29 @@ def _save(path: Path, content: str) -> None:
 
 
 def _read_report(path: Path) -> dict:
-    """Read one report and reject an unsupported format."""
+    """Read a saved report and check its version and required dashboard data."""
     with path.open(encoding="utf-8") as source:
         report = json.load(source)
-    if not isinstance(report, dict) or report.get("schema_version") != SCHEMA_VERSION:
+    if (
+        not isinstance(report, dict)
+        or type(report.get("schema_version")) is not int
+        or report["schema_version"] != SCHEMA_VERSION
+    ):
         raise ValueError(f"{path}: unsupported report schema")
+    fields = {
+        "run_id": str, "completed_operations": int, "config": dict, "host": dict,
+        "errors": list, "totals": dict, "intervals": list, "final_metrics": dict,
+    }
+    if (
+        any(type(report.get(key)) is not kind for key, kind in fields.items())
+        or not report["run_id"]
+        or report.get("status") not in ("complete", "partial")
+        or type(report.get("elapsed_seconds")) not in (int, float)
+        or not report["intervals"]
+        or any(not isinstance(row, dict) or not isinstance(row.get("database"), dict)
+               for row in report["intervals"])
+    ):
+        raise ValueError(f"{path}: incomplete saved report")
     return report
 
 

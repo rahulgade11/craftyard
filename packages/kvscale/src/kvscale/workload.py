@@ -3,6 +3,7 @@
 from dataclasses import asdict, dataclass
 import platform
 from random import Random
+from sys import maxsize
 from time import perf_counter
 
 from kvdb import Database, LatencyHistogram, MetricsSnapshot
@@ -32,6 +33,8 @@ class Config:
             value = getattr(self, name)
             if type(value) is not int or value <= 0:
                 raise ValueError(f"{name.replace('_', '-')} must be a positive integer")
+        if self.payload_size > maxsize:
+            raise ValueError("payload-size exceeds the platform limit")
         if type(self.seed) is not int:
             raise ValueError("seed must be an integer")
         if self.workload == "capacity-pressure" and self.keys <= self.capacity:
@@ -131,11 +134,11 @@ def run(config: Config, run_id: str, *, clock=perf_counter) -> dict:
             errors.append(f"operation {step + 1}: {type(error).__name__}: {error}")
         completed = step + 1
         if completed % config.sample_every == 0 or completed == config.operations or errors:
-            now = clock()
             current = [db.metrics(), *(handle.metrics() for handle in handles)]
             for name, snapshot, expected in zip(names, current[1:], expected_evictions, strict=True):
                 if snapshot.capacity_evictions != expected and not errors:
                     errors.append(f"{name}: expected {expected} capacity evictions, got {snapshot.capacity_evictions}")
+            now = clock()
             deltas = [
                 metrics_delta(before, after, now - last_poll)
                 for before, after in zip(previous, current, strict=True)

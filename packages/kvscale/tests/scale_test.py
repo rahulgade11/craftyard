@@ -4,11 +4,12 @@ from contextlib import redirect_stderr, redirect_stdout
 import io
 import json
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
-from kvdb import LatencyHistogram, MetricsSnapshot
+from kvdb import Database, LatencyHistogram, MetricsSnapshot
 from kvscale.dashboard import render
 from kvscale.run import main
 from kvscale.workload import Config, latency_delta, metrics_delta, run
@@ -62,6 +63,35 @@ class ScaleTest(unittest.TestCase):
                 self.assertEqual(a["totals"]["operations"], config.operations)
                 self.assertEqual(a["errors"], [])
 
+    def test_poll_cost_counts_in_its_own_interval(self):
+        """Include the final snapshot in both interval and total elapsed time."""
+        now = 0
+        original = Database.metrics
+
+        def poll(db):
+            """Model a ten-second database snapshot."""
+            nonlocal now
+            now += 10
+            return original(db)
+
+        def clock():
+            """Return the current simulated time."""
+            return now
+
+        with patch.object(Database, "metrics", poll):
+            report = run(Config(operations=2, sample_every=1), "polls", clock=clock)
+        self.assertEqual([row["duration_seconds"] for row in report["intervals"]], [10, 10])
+        self.assertEqual(report["elapsed_seconds"], 20)
+        self.assertEqual(report["totals"]["ops_per_second"], 0.1)
+
+    def test_unrepresentable_payload_leaves_no_artifacts(self):
+        """Reject a payload larger than the platform can represent."""
+        with tempfile.TemporaryDirectory() as temp, redirect_stderr(io.StringIO()):
+            output = Path(temp) / "bad"
+            flags = ["run", "--payload-size", str(sys.maxsize + 2), "--output-dir", str(output)]
+            self.assertEqual(main(flags), 2)
+            self.assertFalse(output.exists())
+
     def test_partial_report_and_escaped_labels(self):
         """Mark a failed run, preserve sampled data, and escape report strings."""
         with patch("kvscale.workload._observe", side_effect=AssertionError("<test error>")):
@@ -92,6 +122,18 @@ class ScaleTest(unittest.TestCase):
             self.assertEqual(main(command), 2)
             self.assertEqual(main(["run", "--namespaces", "0", "--output-dir", str(root / "bad")]), 2)
             self.assertFalse((root / "bad").exists())
+
+    def test_compare_rejects_incomplete_report(self):
+        """Reject a recognized schema version with missing run data."""
+        with tempfile.TemporaryDirectory() as temp, redirect_stderr(io.StringIO()):
+            root = Path(temp)
+            good = root / "good.json"
+            good.write_text(json.dumps(run(Config(), "good")), encoding="utf-8")
+            corrupt = root / "corrupt.json"
+            corrupt.write_text('{"schema_version":1,"intervals":[],"totals":null}', encoding="utf-8")
+            output = root / "comparison.html"
+            self.assertEqual(main(["compare", str(good), str(corrupt), "--output", str(output)]), 2)
+            self.assertFalse(output.exists())
 
 
 if __name__ == "__main__":
