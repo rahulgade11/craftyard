@@ -28,9 +28,31 @@ py_test(
     deps = [":kvdb"],
 )
 
+py_library(
+    name = "latency_report",
+    srcs = ["benchmarks/latency_report.py"],
+    imports = ["benchmarks"],
+)
+
 py_binary(
     name = "latency_benchmark",
     srcs = ["benchmarks/latency.py"],
     main = "benchmarks/latency.py",
-    deps = [":kvdb"],
+    deps = [
+        ":kvdb",
+        ":latency_report",
+    ],
+)
+
+py_test(
+    name = "latency_benchmark_test",
+    srcs = [
+        "benchmarks/latency.py",
+        "tests/test_latency_benchmark.py",
+    ],
+    main = "tests/test_latency_benchmark.py",
+    deps = [
+        ":kvdb",
+        ":latency_report",
+    ],
 )

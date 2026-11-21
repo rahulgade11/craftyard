@@ -19,6 +19,30 @@ bazelisk test //...
 python3 -m unittest discover -s tools/ci -v
 ```
 
+## KV latency benchmark
+
+From the repository root, run the default baseline:
+
+```sh
+bazelisk run //packages/kvdb:latency_benchmark
+```
+
+This runs core and transaction workloads at capacity 1,024, with 2,000 warmups
+and 10,000 measured calls per workload. It reports p50, p95, and p99 latency in
+milliseconds and checks provisional p95 targets of 1 ms for reads and 2 ms for
+writes. Exit status is 0 if both modes meet their targets and 1 if either does not.
+
+For a quick custom run:
+
+```sh
+bazelisk run //packages/kvdb:latency_benchmark -- \
+  --capacity 8 --warmups 2 --samples 20 --read-target-ms 1 --write-target-ms 2
+```
+
+Custom settings are reported as non-baseline. Capacity and samples must be
+positive integers; warmups may be zero. Targets must be positive finite
+numbers in milliseconds. Invalid options exit with status 2 before timing.
+
 ## Hermetic builds and tests
 
 Bazel is the repository's standard build and test entry point. Declare source files, dependencies, and runtime data in the target's `BUILD.bazel` file. Pass any required environment variables explicitly. Builds and unit tests must work without a developer's virtual environment, home directory files, or live network services. Package metadata stays with each package for standard Python distribution.
