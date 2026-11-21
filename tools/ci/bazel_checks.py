@@ -6,6 +6,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+from time import monotonic
 
 
 BAZEL = ("bazelisk", "--nosystem_rc", "--nohome_rc")
@@ -44,6 +45,7 @@ def prepare_sandbox():
 
 
 def build_without_network():
+    """Run the offline build and log the elapsed build invocation time."""
     bazelisk = shutil.which(BAZEL[0])
     if bazelisk is None:
         raise FileNotFoundError("bazelisk is required for the offline build")
@@ -61,19 +63,21 @@ def build_without_network():
     # Batch mode keeps the Bazel process inside the new network namespace.
     # Reuse the fetched repositories and the runner's configured sandbox binary.
     # Local repository setup can run here, but it cannot reach the network.
-    subprocess.run(
-        [
-            "sudo", "unshare", "--net", "--",
-            "setpriv", "--reuid", str(os.getuid()), "--regid", str(os.getgid()),
-            "--clear-groups", "--",
-            "env", f"HOME={Path.home()}", f"PATH={os.environ['PATH']}",
-            bazelisk, *BAZEL[1:], "--batch",
-            f"--install_base={install_base}", f"--output_base={output_base}",
-            "build", "--config=hermetic", "--repository_disable_download",
-            f"--repository_cache={repository_cache}", "//...",
-        ],
-        check=True,
-    )
+    command = [
+        "sudo", "unshare", "--net", "--",
+        "setpriv", "--reuid", str(os.getuid()), "--regid", str(os.getgid()),
+        "--clear-groups", "--",
+        "env", f"HOME={Path.home()}", f"PATH={os.environ['PATH']}",
+        bazelisk, *BAZEL[1:], "--batch",
+        f"--install_base={install_base}", f"--output_base={output_base}",
+        "build", "--config=hermetic", "--repository_disable_download",
+        f"--repository_cache={repository_cache}", "//...",
+    ]
+    started = monotonic()
+    try:
+        subprocess.run(command, check=True)
+    finally:
+        print(f"craftyard-offline-build-seconds: {monotonic() - started:.6f}", flush=True)
 
 
 def run_hermetic_tests(temp_root=None):
