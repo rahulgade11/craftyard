@@ -8,7 +8,10 @@ from dataclasses import dataclass
 from time import perf_counter_ns
 
 from kvdb import Database
-from latency_report import report_metadata, report_mode, report_result, report_targets
+if __package__:
+    from . import latency_report
+else:
+    import latency_report
 
 VALUE = b"value"
 
@@ -72,7 +75,7 @@ def benchmark(config: BenchmarkConfig, *, transaction: bool) -> bool:
     """Measure one mode; exclude setup, begin, and commit from call latency."""
     mode = "Transaction" if transaction else "Core"
     capacity = config.capacity
-    report_mode(mode, config.warmups, config.samples)
+    latency_report.report_mode(mode, config.warmups, config.samples)
 
     met_targets = True
     for name, target in (
@@ -104,8 +107,8 @@ def benchmark(config: BenchmarkConfig, *, transaction: bool) -> bool:
             if ns.metrics().capacity_evictions != config.warmups + config.samples:
                 raise AssertionError("insert workload did not stay at capacity")
         met_targets &= percentiles[1] <= target
-        report_result(name, *percentiles, target)
-    report_targets(met_targets)
+        latency_report.report_result(name, *percentiles, target)
+    latency_report.report_targets(met_targets)
     return met_targets
 
 
@@ -113,7 +116,7 @@ def main(argv: list[str] | None = None) -> int:
     """Run both modes and return a failure status if either misses its target."""
     config = parse_config(argv)
     logging.basicConfig(level=logging.INFO, format="%(message)s", stream=sys.stdout)
-    report_metadata(config.capacity, baseline=config == BenchmarkConfig())
+    latency_report.report_metadata(config.capacity, baseline=config == BenchmarkConfig())
     core = benchmark(config, transaction=False)
     transaction = benchmark(config, transaction=True)
     return 0 if core and transaction else 1

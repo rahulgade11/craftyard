@@ -30,8 +30,11 @@ py_test(
 
 py_library(
     name = "latency_report",
-    srcs = ["benchmarks/latency_report.py"],
-    imports = ["benchmarks"],
+    srcs = [
+        "benchmarks/__init__.py",
+        "benchmarks/latency_report.py",
+    ],
+    imports = [".", "benchmarks"],
 )
 
 py_binary(

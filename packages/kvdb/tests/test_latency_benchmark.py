@@ -6,8 +6,8 @@ import subprocess
 import unittest
 from unittest.mock import Mock, patch
 
-from latency import BenchmarkConfig, main, measure, parse_config
-from latency_report import hardware
+from benchmarks import latency, latency_report
+from benchmarks.latency import BenchmarkConfig, main, measure, parse_config
 
 
 class LatencyBenchmarkTest(unittest.TestCase):
@@ -29,7 +29,10 @@ class LatencyBenchmarkTest(unittest.TestCase):
             ("--samples", "0"), ("--read-target-ms", "nan"),
             ("--write-target-ms", "inf"), ("--write-target-ms", "-1"),
         )
-        with patch("latency.benchmark") as benchmark, patch("latency.report_metadata") as report:
+        with (
+            patch.object(latency, "benchmark") as benchmark,
+            patch.object(latency_report, "report_metadata") as report,
+        ):
             for flag, value in options:
                 with self.subTest(flag=flag, value=value), contextlib.redirect_stderr(io.StringIO()):
                     with self.assertRaises(SystemExit) as error:
@@ -42,28 +45,28 @@ class LatencyBenchmarkTest(unittest.TestCase):
         """Use measured calls only and select nearest-rank percentiles."""
         operation = Mock()
         ticks = [0, 50_000_000, 0, 3_000_000, 0, 1_000_000, 0, 2_000_000]
-        with patch("latency.perf_counter_ns", side_effect=ticks):
+        with patch.object(latency, "perf_counter_ns", side_effect=ticks):
             self.assertEqual(measure(operation, BenchmarkConfig(warmups=1, samples=3)), (2, 3, 3))
         self.assertEqual([call.args[0] for call in operation.call_args_list], [0, 1, 2, 3])
 
     def test_probe_is_best_effort(self):
         """Fall back for missing, failed, blank, or timed-out CPU probes."""
         with (
-            patch("latency_report.platform.processor", return_value=""),
-            patch("latency_report.platform.machine", return_value="arm64"),
-            patch("latency_report.platform.system", return_value="Darwin"),
-            patch("latency_report.platform.release", return_value="test"),
-            patch("latency_report.subprocess.run") as probe,
+            patch.object(latency_report.platform, "processor", return_value=""),
+            patch.object(latency_report.platform, "machine", return_value="arm64"),
+            patch.object(latency_report.platform, "system", return_value="Darwin"),
+            patch.object(latency_report.platform, "release", return_value="test"),
+            patch.object(latency_report.subprocess, "run") as probe,
         ):
             for failure in (FileNotFoundError(), subprocess.TimeoutExpired("sysctl", 1)):
                 probe.side_effect = failure
-                self.assertEqual(hardware(), "arm64; arm64; Darwin test")
+                self.assertEqual(latency_report.hardware(), "arm64; arm64; Darwin test")
             probe.side_effect = None
             for code, output in ((1, "ignored"), (0, " \n"), (0, "Test CPU\n")):
                 with self.subTest(code=code, output=output):
                     probe.return_value = subprocess.CompletedProcess([], code, stdout=output)
                     cpu = "Test CPU" if output == "Test CPU\n" else "arm64"
-                    self.assertEqual(hardware(), f"{cpu}; arm64; Darwin test")
+                    self.assertEqual(latency_report.hardware(), f"{cpu}; arm64; Darwin test")
 
     def test_reporting_and_exit_status(self):
         """Report both modes and return 1 only when a target is missed."""
@@ -71,10 +74,10 @@ class LatencyBenchmarkTest(unittest.TestCase):
         for p95, expected in ((1.0, 0), (1.5, 1)):
             with (
                 self.subTest(p95=p95),
-                patch("latency.measure", return_value=(0.25, p95, 2.0)) as measure_workload,
-                patch("latency.logging.basicConfig"),
-                patch("latency_report.hardware", return_value="test host"),
-                self.assertLogs("latency_report", level="INFO") as log,
+                patch.object(latency, "measure") as measure_workload,
+                patch.object(latency.logging, "basicConfig"),
+                patch.object(latency_report, "hardware", return_value="test host"),
+                self.assertLogs(latency_report.logger, level="INFO") as log,
             ):
                 def sample(operation, config, *, miss=False):
                     """Drive the real workload so its eviction checks still run."""
