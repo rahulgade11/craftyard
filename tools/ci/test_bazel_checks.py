@@ -1,3 +1,5 @@
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
 import subprocess
 import tempfile
@@ -43,6 +45,7 @@ class SandboxPreparationTest(unittest.TestCase):
 
 
 class OfflineBuildTest(unittest.TestCase):
+    @patch("bazel_checks.monotonic", side_effect=(2.0, 5.125))
     @patch("bazel_checks.shutil.which", return_value="/usr/bin/bazelisk")
     @patch("bazel_checks.subprocess.run")
     @patch(
@@ -50,9 +53,12 @@ class OfflineBuildTest(unittest.TestCase):
         side_effect=["/bazel/install\n", "/bazel/output\n", "/bazel/repository-cache\n"],
     )
     def test_build_reuses_prefetched_state_in_a_fresh_network_namespace(
-        self, info, run, which
+        self, info, run, which, clock
     ):
-        build_without_network()
+        """Time only the build command and preserve its network isolation."""
+        output = StringIO()
+        with redirect_stdout(output):
+            build_without_network()
 
         which.assert_called_once_with("bazelisk")
         self.assertEqual(
@@ -77,6 +83,8 @@ class OfflineBuildTest(unittest.TestCase):
             ],
         )
         self.assertTrue(run.call_args.kwargs["check"])
+        self.assertEqual(clock.call_count, 2)
+        self.assertEqual(output.getvalue(), "craftyard-offline-build-seconds: 3.125000\n")
 
 
 class HermeticTestInvocationTest(unittest.TestCase):

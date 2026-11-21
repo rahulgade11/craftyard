@@ -88,6 +88,38 @@ against the three workloads above. The full CI test suite also runs this
 baseline. It checks fixed-seed operation and eviction counts, report totals,
 and the offline comparison, not machine-dependent throughput or latency.
 
+## CI build-duration dashboard
+
+Open [Actions → Bazel build duration dashboard](https://github.com/rahulgade11/craftyard/actions/workflows/build-duration-dashboard.yml).
+After a successful refresh, download `bazel-build-duration-dashboard`, unzip it,
+and open `index.html`. The workflow refreshes daily at 06:23 UTC (GitHub may
+delay it) and can run manually from `main`. Artifacts require repository read
+access and expire after 30 days. The refresh uses one small runner job to read
+existing CI results. It never starts or reruns a Bazel build.
+
+The dashboard shows daily, ISO weekly, and calendar monthly comparisons for
+completed UTC periods, using the build completion timestamp. It calculates
+p90, p95, and p99 directly from successful observations with the nearest-rank
+method, and suppresses percentiles below five samples. Each delta compares
+the preceding equivalent period; percent change is omitted if the preceding
+value is zero or unavailable. Failed and cancelled build steps are counted
+separately, and skipped steps are not observations.
+
+The invocation series times the offline build command from launch to exit
+(including network namespace launch, excluding preparation). Older runs and
+runs without retained timing logs show only the GitHub build step duration,
+which includes the wrapper. The two series are never mixed. The CSV keeps
+both measurements when available, plus the commit, run, attempt, runner
+labels, and step outcome. Regenerating deduplicates run attempts and reads
+available data from the past four calendar months plus the current month.
+
+To refresh without Actions, authenticate `gh` with read access to the repo
+and run:
+
+```sh
+python3 tools/ci/build_duration_dashboard.py --require-private --output /tmp/build-duration-dashboard
+```
+
 ## Hermetic builds and tests
 
 Bazel is the repository's standard build and test entry point. Declare source files, dependencies, and runtime data in the target's `BUILD.bazel` file. Pass any required environment variables explicitly. Builds and unit tests must work without a developer's virtual environment, home directory files, or live network services. Package metadata stays with each package for standard Python distribution.
