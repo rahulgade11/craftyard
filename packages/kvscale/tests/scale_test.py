@@ -149,6 +149,20 @@ class ScaleTest(unittest.TestCase):
                     self.assertEqual(main(["compare", str(good), str(corrupt), "--output", str(output)]), 2)
                     self.assertFalse(output.exists())
 
+    def test_failed_compare_leaves_output_path_reusable(self):
+        """Reject unencodable report content without reserving the output path."""
+        with tempfile.TemporaryDirectory() as temp, redirect_stderr(io.StringIO()), redirect_stdout(io.StringIO()):
+            root = Path(temp)
+            first, second, output = (root / name for name in ("one.json", "two.json", "compare.html"))
+            report = run(Config(), "valid")
+            first.write_text(json.dumps(report), encoding="utf-8")
+            second.write_text(json.dumps({**report, "run_id": "\ud800"}), encoding="utf-8")
+            flags = ["compare", str(first), str(second), "--output", str(output)]
+            self.assertEqual(main(flags), 2)
+            self.assertFalse(output.exists())
+            second.write_text(json.dumps({**report, "run_id": "corrected"}), encoding="utf-8")
+            self.assertEqual(main(flags), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

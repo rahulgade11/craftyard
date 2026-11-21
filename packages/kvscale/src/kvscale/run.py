@@ -28,9 +28,16 @@ def _arguments(argv: list[str] | None) -> argparse.Namespace:
 
 
 def _save(path: Path, content: str) -> None:
-    """Write a new artifact without overwriting an earlier run."""
-    with path.open("x", encoding="utf-8") as output:
-        output.write(content)
+    """Write a new artifact and remove incomplete files after write errors."""
+    data = content.encode("utf-8")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    output = path.open("xb")
+    try:
+        with output:
+            output.write(data)
+    except OSError:
+        path.unlink(missing_ok=True)
+        raise
 
 
 def _read_report(path: Path) -> dict:
@@ -68,7 +75,6 @@ def main(argv: list[str] | None = None) -> int:
                 raise ValueError("compare requires at least two reports")
             output = root / args.output
             html = render([_read_report(root / path) for path in args.reports])
-            output.parent.mkdir(parents=True, exist_ok=True)
             _save(output, html)
             print(output)
             return 0
