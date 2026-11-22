@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 from build_duration_dashboard import (
     STEP, TIMED_STEP, Observation, api_pages, boundaries, chart_cell, collect,
-    invocation_time, require_private, summarize, utc, write_artifacts,
+    invocation_time, main, render_summary, require_private, summarize, utc, write_artifacts,
 )
 
 
@@ -74,6 +74,65 @@ class DashboardStatisticsTest(unittest.TestCase):
             self.assertEqual((exported[-1]["outcome"], exported[-1]["seconds"]), ("failure", "9"))
             self.assertEqual(exported[-1]["invocation_seconds"], "")
             self.assertEqual(exported[-1]["head_sha"], "<text>")
+
+    def test_markdown_comparisons_and_source_links(self):
+        """Show both series, real deltas, and up to ten recent source attempts."""
+        when = utc("2024-03-04T10:00:00Z")
+        rows = [observation("2024-03-02", 8, invocation=0)] * 5
+        rows += [observation("2024-03-03", 10, invocation=8)] * 5
+        rows += [
+            observation("2024-03-03", 1000, "failure"),
+            Observation(when, 42, 2, "abc", "ubuntu", "success", 13),
+        ]
+        markdown = render_summary(rows, when, "owner/repo")
+        exact, step = markdown.split("## GitHub step duration")
+        for period in ("Day", "ISO week", "Month"):
+            self.assertEqual(markdown.count(f"### {period} comparisons"), 2)
+        self.assertIn("| 2024-03-03 | 5 | 1 | 8.00 s (+8.00 s) |", exact)
+        self.assertIn("| 2024-03-03 | 5 | 1 | 10.00 s (+2.00 s, +25.0%) |", step)
+        self.assertNotIn("| 2024-03-04 |", markdown)
+        self.assertIn("[42 / 2](https://github.com/owner/repo/actions/runs/42/attempts/2)", markdown)
+        self.assertIn("| success | 13.00 s | Not recorded |", markdown)
+        self.assertEqual(markdown.count("/actions/runs/"), 10)
+
+    def test_markdown_empty_and_sparse_periods(self):
+        """Label missing measurements instead of rendering misleading zeros."""
+        when = utc("2024-03-04T10:00:00Z")
+        empty = render_summary([], when, "owner/repo")
+        self.assertIn("No completed build attempts", empty)
+        self.assertIn("| 2024-03-03 | 0 | 0 | No measured builds |", empty)
+        sparse = render_summary([observation("2024-03-03", 12)], when, "owner/repo")
+        self.assertIn("| 2024-03-03 | 1 | 0 | Insufficient data (1/5) |", sparse)
+        self.assertNotIn("12.00 s (", sparse)
+
+
+class DashboardCliTest(unittest.TestCase):
+    """Verify that writing a summary is private, optional, and additive."""
+
+    @patch("build_duration_dashboard.collect", return_value=[])
+    @patch("build_duration_dashboard.require_private")
+    def test_summary_requires_private_repo_and_appends(self, private, collect):
+        """Refuse unsafe publication and preserve earlier summary content."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            output, summary = root / "artifact", root / "summary.md"
+            summary.write_text("Earlier content\n", encoding="utf-8")
+            flags = ["dashboard", "--repo", "owner/repo", "--output", str(output)]
+            with patch("sys.argv", [*flags, "--summary", str(summary)]):
+                private.side_effect = ValueError("non-private repository")
+                self.assertEqual(main(), 1)
+                collect.assert_not_called()
+                self.assertFalse(output.exists())
+                self.assertEqual(summary.read_text(encoding="utf-8"), "Earlier content\n")
+                private.side_effect = None
+                self.assertEqual(main(), 0)
+            private.assert_called_with("owner/repo")
+            self.assertTrue(summary.read_text(encoding="utf-8").startswith("Earlier content\n\n# Bazel"))
+            self.assertEqual({p.name for p in output.iterdir()}, {"index.html", "observations.csv"})
+            saved = summary.read_bytes()
+            with patch("sys.argv", flags):
+                self.assertEqual(main(), 0)
+            self.assertEqual(summary.read_bytes(), saved)
 
 
 class GithubIngestionTest(unittest.TestCase):

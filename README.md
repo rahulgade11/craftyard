@@ -91,11 +91,13 @@ and the offline comparison, not machine-dependent throughput or latency.
 ## CI build-duration dashboard
 
 Open [Actions → Bazel build duration dashboard](https://github.com/rahulgade11/craftyard/actions/workflows/build-duration-dashboard.yml).
-After a successful refresh, download `bazel-build-duration-dashboard`, unzip it,
-and open `index.html`. The workflow refreshes daily at 06:23 UTC (GitHub may
-delay it) and can run manually from `main`. Artifacts require repository read
-access and expire after 30 days. The refresh uses one small runner job to read
-existing CI results. It never starts or reruns a Bazel build.
+Open the latest successful run's **Summary** tab to see the timing tables and
+recent source runs without downloading anything. For the full history or CSV,
+download the optional `bazel-build-duration-dashboard` artifact. Viewing the
+summary or downloading the artifact requires repository read access; the
+artifact expires after 30 days. The workflow refreshes daily at 06:23 UTC
+(GitHub may delay it) and can run manually from `main`. It uses one runner job
+to read existing CI results and never starts or reruns a Bazel build.
 
 The dashboard shows daily, ISO weekly, and calendar monthly comparisons for
 completed UTC periods, using the build completion timestamp. It calculates
