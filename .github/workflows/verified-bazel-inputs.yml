@@ -1,0 +1,30 @@
+name: Verified Bazel inputs pilot
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, synchronize]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verified-bazel-inputs-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  verified-inputs:
+    if: ${{ github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'issue-11-verified-bazel-inputs' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Check the CI helpers
+        run: python3 -m unittest discover -s tools/ci -v
+      - name: Build and test with verified read-only inputs
+        env:
+          EXPECTED_REVISION: ${{ github.event.pull_request.head.sha }}
+        run: python3 tools/ci/verified_bazel_inputs.py "$EXPECTED_REVISION"
