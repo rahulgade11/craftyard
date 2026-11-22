@@ -1,0 +1,27 @@
+name: Hermetic Bazel runner spike
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, synchronize]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hermetic-spike-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  cold-offline:
+    if: ${{ github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'issue-11-hermetic-bazel-spike' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Check spike helpers
+        run: python3 -m unittest discover -s tools/ci -v
+      - name: Build and test through one offline namespace
+        run: python3 tools/ci/hermetic_spike.py
