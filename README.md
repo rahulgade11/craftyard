@@ -134,3 +134,10 @@ Run local build and test checks on the commit before marking a PR ready or pushi
 To reproduce the Linux CI checks locally, use an Ubuntu 24.04 VM with Bazelisk, Python 3, `sudo`, and support for Linux namespaces. After fetching dependencies, run `python3 tools/ci/bazel_checks.py prepare-sandbox`, `python3 tools/ci/bazel_checks.py build-offline`, and `python3 tools/ci/bazel_checks.py test` from the repository root.
 
 See [AGENTS.md](AGENTS.md) for shared skills and the project workflow.
+
+## Software factory planning
+
+The [factory requirements](docs/specs/software-factory.md) assess current gaps.
+The [platform spike](docs/spikes/factory-platform-selection.md) compares Factory Missions
+and OpenHands; its live agent trials are pending. See the
+[implementation plan](docs/plans/software-factory.md) for the proposed sequence.
