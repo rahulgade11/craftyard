@@ -16,6 +16,26 @@ Current public prices are Free with bring-your-own inference, Pro $20/month, Plu
 
 Start by checking the existing Free account and inference connection. If unavailable, verify the lowest eligible tier in the account before upgrading. Pro is the first paid tier to investigate, not a verified entitlement. Increase usage tier only after measuring a representative mission. No unlimited Extra Usage, auto-top-up, or Max upgrade is authorized by this document.
 
+#### Compute, sandboxing, and worker isolation
+
+These mechanisms address different boundaries; starting a fresh agent conversation does not by itself create a clean machine or restrict host access.
+
+| Component | Boundary or lifecycle |
+| --- | --- |
+| Droid worker | Agent execution and conversation context; not an execution sandbox by itself. |
+| Mission | Coordinates workers and validation; its selected compute and sandbox policy determine execution boundaries. |
+| Built-in sandbox | Factory documents `per-command` and `whole-process` modes with filesystem access rules and network controls. Verify the enabled mode and effective policy on the chosen runtime. |
+| Environment-backed Mission workers | Where offered, select a Ready Environment in the worker-machine chooser or Mission defaults. Workers use separate instances based on the prepared baseline. Availability and compute policy must be checked for the actual account. |
+| Persistent Droid Computer | Retains files, installed packages, services, and configuration across sessions. Reusing it does not reset the machine; later Environment rebuilds do not replace its existing state. |
+
+Sources: [sandbox controls](https://docs.factory.com/enterprise/llm-safety-and-agent-controls#sandboxing), [Mission compute and Environment instances](https://docs.factory.com/environments/run-droids#configure-mission-compute), [persistent Computers](https://docs.factory.com/droid-computers/overview).
+
+For the Craftyard pilot, prefer separate Environment-backed worker instances when available, dedicated branches/worktrees, scoped task credentials, and enforced filesystem/network rules. If that compute is unavailable, evaluate an explicitly isolated local container or VM and record the actual boundary. Worktrees separate edits, not host credentials, processes, or network. Neither separate instances nor fresh contexts alone proves that our full isolation requirement is satisfied. This is a proposed pilot configuration, not a tested account capability.
+
+Environment instance changes do not update the baseline snapshot. Publish a branch or save authorized durable artifacts before another instance needs the output. A new worker must receive explicit revision/evidence references rather than relying on another worker's disk. Persistent Computer reuse and fresh Environment launches must be reported as different lifecycle choices. Source: [instance state and persistence](https://docs.factory.com/environments/run-droids#run-multiple-droids-in-parallel).
+
+**Live verification remains pending.** Record worker/instance IDs, workspace/base revisions, sandbox enabled state/mode, filesystem and egress rules, and permitted credential scope without secret values. Use disposable canaries and positive controls to verify allowed baseline inputs remain readable, undeclared host inputs are inaccessible, forbidden egress is blocked, and separate workers do not share working-tree mutations. Then compare a fresh Environment launch with persistent Computer reuse to establish what state survives. Preserve the distinction between agent-process isolation and the existing Linux Bazel action sandbox checks. Do not report product documentation or successful Bazel CI as a live Mission isolation test.
+
 ### OpenHands
 
 The current main repository is Agent Canvas, a self-hosted control center with local/remote/container backends and support for multiple coding agents. Its README offers a Docker sandbox and persistent state; the direct-host route requires Node 24+ and `uv`. The observed image tag is `ghcr.io/openhands/agent-canvas:1.43.0`; resolve a digest before the live run. Choose a disposable project-only mount, not the developer home. Source: [current README](https://github.com/OpenHands/OpenHands/blob/main/README.md).
@@ -36,7 +56,7 @@ SWE-agent's maintainers recommend mini-SWE-agent going forward. The successor is
 | Worker execution | Documented | Documented | Documented |
 | Milestone scrutiny/product validation | Documented; verify real artifact/gate | Evaluate composition and setup effort | Requires an external process |
 | Existing Craftyard skills | Documented inheritance; verify resolved revisions | Verify actual instruction/skill loading | Verify explicit context integration |
-| Isolated execution | Verify selected host/configuration | Container route documented; probe it | Environment-dependent; probe it |
+| Isolated execution | Sandbox modes and separate Environment-backed instances documented; verify effective runtime policy and lifecycle | Container route documented; probe it | Environment-dependent; probe it |
 | Restart/cancel/budget guarantees | Test exact installed behavior | Test exact deployed components | Test limits; outer orchestration remains |
 | GitHub required gates/risk ownership | Craftyard responsibility | Craftyard responsibility | Craftyard responsibility |
 | Cost/touch/evidence export | Verify export and completeness | Verify SDK/service output and integration effort | Verify trajectory/usage plus outer reporting |
@@ -52,7 +72,7 @@ A timed Python HTTPS request to `https://pypi.org/pypi/mini-swe-agent/json` fail
 1. **Prepare:** Use a machine with reachable package/model services, Docker or a verified isolated Linux worker, and Bazelisk. Check `droid --version`, `droid exec --help`, `/limits`, account Mission entitlement, and inference access. Install selected versions only in the spike environment. Record image digest/CLI/package/model versions. Do not expose secret values in the record.
 2. **Use equal inputs:** Create separate clean workspaces from Craftyard base `fd1172060a4bb2eabfe9316275e95f6bf1f725b4`. Give both candidates the [same readiness task](factory-readiness-task.md), repo instructions, skill revisions, and declared tool access. Keep held-out checks outside worker inputs. This task is a diagnostic slice, not a benchmark of five historical PRs.
 3. **Set bounds:** Propose one 60-minute execution per candidate and at most two repairs. Before paid inference, set an explicit permitted incremental dollar ceiling and confirm the platform can enforce it or use a supervised stop. These are proposed test bounds, not newly approved spend. Record setup time separately from execution. Never run both candidates on the same writable workspace.
-4. **Run Factory:** Start a fresh Droid session, invoke `/missions`, supply the brief, inspect and approve its features/validation plan, and run. For a previously approved headless brief, the documented entry is `droid exec --mission -f <approved-brief>`; check the installed CLI first. Keep scrutiny/product validation enabled. Do not auto-merge or push to main.
+4. **Run Factory:** Start a fresh Droid session, invoke `/missions`, supply the brief, inspect and approve its features/validation plan, and run. Explicitly choose and record worker compute plus effective sandbox policy using the isolation checks above; a fresh session is not proof of a fresh machine. For a previously approved headless brief, the documented entry is `droid exec --mission -f <approved-brief>`; check the installed CLI first. Keep scrutiny/product validation enabled. Do not auto-merge or push to main.
 5. **Run OpenHands:** Use its documented container-backed path with only the disposable project mounted. Supply the identical brief and verify it loads the same instruction/skill inputs. Record any extra coordination/validator code needed; do not hide integration effort or expand the test into building a platform.
 6. **Exercise recovery:** Pause and resume once during execution. Then restart the relevant process and inspect persisted state before resuming; do not assume pause proves crash recovery. Observe duplicate work/PR behavior, stale write authority, and cancellation separately. Use only disposable outputs for fault injection.
 7. **Evaluate independently:** Run documented Bazel checks, black-box readiness cases, and a deliberately broken verification case. Check the candidate commit, criterion coverage, unknowns, and actual blocked handoff. A worker's self-report is not the result. Verify Linux boundary evidence separately from local macOS results.
@@ -60,13 +80,14 @@ A timed Python HTTPS request to `https://pypi.org/pypi/mini-swe-agent/json` fail
 
 ## Evidence worksheet
 
-For each candidate record: task/base SHA; candidate SHA; platform/CLI/package/container digest; model/inference route; skill/spec hashes; actual commands; run/attempt IDs; setup minutes; active/wait minutes; human actions; initial and final criterion verdicts; validation artifacts; restart/cancel behavior; measured USD and missing components; repairs; limitations; operator maintenance estimate. Never put tokens or API keys in these artifacts.
+For each candidate record: task/base SHA; candidate SHA; platform/CLI/package/container digest; model/inference route; skill/spec hashes; actual commands; run/attempt IDs; worker/instance IDs and fresh/persistent lifecycle; effective sandbox policy and isolation-probe results; setup minutes; active/wait minutes; human actions; initial and final criterion verdicts; validation artifacts; restart/cancel behavior; measured USD and missing components; repairs; limitations; operator maintenance estimate. Never put credential tokens or API keys in these artifacts.
 
 | Result | Factory | OpenHands |
 | --- | --- | --- |
 | Preflight in this session | Blocked: CLI/runtime unavailable | Blocked: container/runtime unavailable |
 | Task acceptance | Not run | Not run |
 | Failed check blocks handoff | Not run | Not run |
+| Worker/host isolation and state lifecycle | Not run; documented controls only | Not run |
 | Crash/resume and cancellation | Not run | Not run |
 | Incremental usage cost | Unknown; no calls made | Unknown; no calls made |
 | Decision | Leading managed candidate | Primary OSS comparison |
