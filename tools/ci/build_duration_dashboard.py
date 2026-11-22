@@ -21,6 +21,7 @@ MARKER = re.compile(r"(?:^| )craftyard-offline-build-seconds: ([0-9]{1,10}\.[0-9
 MIN_SAMPLES = 5
 PERCENTILES = (90, 95, 99)
 PERIODS = (("Day", 14), ("ISO week", 8), ("Month", 3))
+SUMMARY_ATTEMPTS = 10
 
 
 @dataclass(frozen=True)
@@ -151,31 +152,53 @@ def summarize(rows: list[Observation], starts: date, ends: date, exact: bool = F
     return n, sum(row.outcome != "success" for row in items), percentiles
 
 
-def chart_cell(value: float, previous: float | None) -> str:
-    """Format the percentile, seconds delta and percent delta if defined."""
+def percentile_text(value: float, previous: float | None) -> tuple[str, str]:
+    """Format the percentile and its change for either presentation."""
+    duration = f"{value:.2f} s"
     if previous is None:
-        return f"{value:.2f} s<br><small>No prior percentile</small>"
+        return duration, "No prior percentile"
     delta = value - previous
     percent = f", {delta / previous:+.1%}" if previous else ""
-    return f"{value:.2f} s<br><small>{delta:+.2f} s{percent}</small>"
+    return duration, f"{delta:+.2f} s{percent}"
 
 
-def period_table(rows: list[Observation], today: date, period: str, count: int, exact: bool) -> str:
-    """Render recent complete periods and changes from the previous period."""
+def chart_cell(value: float, previous: float | None) -> str:
+    """Format a percentile for the HTML dashboard."""
+    duration, change = percentile_text(value, previous)
+    return f"{duration}<br><small>{change}</small>"
+
+
+def period_rows(rows: list[Observation], today: date, period: str, count: int, exact: bool):
+    """Yield each complete period with its counts and percentile comparisons."""
     dates = boundaries(today, period, count + 2)
     stats = [summarize(rows, starts, ends, exact) for ends, starts in zip(dates, dates[1:])]
-    lines = []
     for i, (success, other, values) in enumerate(stats[:-1]):
         previous = stats[i + 1][2] or (None,) * len(PERCENTILES)
         start, end = dates[i + 1], dates[i] - timedelta(days=1)
         label = str(start) if start == end else f"{start} to {end}"
-        cells = "".join(f"<td>{chart_cell(a, b)}</td>" for a, b in zip(values, previous))
-        if not values:
-            status = "No measured builds" if not success else f"Insufficient data ({success}/{MIN_SAMPLES})"
-            cells = f'<td colspan="3">{status}</td>'
+        yield label, success, other, tuple(zip(values, previous))
+
+
+def sparse_status(success: int) -> str:
+    """Describe an empty or under-sampled period without inventing values."""
+    return "No measured builds" if not success else f"Insufficient data ({success}/{MIN_SAMPLES})"
+
+
+def period_table(rows: list[Observation], today: date, period: str, count: int, exact: bool) -> str:
+    """Render recent complete periods for the HTML dashboard."""
+    lines = []
+    for label, success, other, values in period_rows(rows, today, period, count, exact):
+        cells = "".join(f"<td>{chart_cell(a, b)}</td>" for a, b in values)
+        if not cells:
+            cells = f'<td colspan="3">{sparse_status(success)}</td>'
         lines.append(f'<tr><th scope="row">{label}</th><td>{success}</td><td>{other}</td>{cells}</tr>')
     columns = "<th>UTC dates</th><th>Success samples</th><th>Other outcomes</th><th>p90</th><th>p95</th><th>p99</th>"
     return f'<div class="table"><table><caption>{period} comparisons</caption><thead><tr>{columns}</tr></thead><tbody>{"".join(lines)}</tbody></table></div>'
+
+
+def attempt_url(repo: str, row: Observation) -> str:
+    """Build a repository-scoped link to the source workflow attempt."""
+    return f"https://github.com/{quote(repo, safe='/')}/actions/runs/{row.run_id}/attempts/{row.attempt}"
 
 
 def render(rows: list[Observation], now: datetime, repo: str) -> str:
@@ -186,7 +209,7 @@ def render(rows: list[Observation], now: datetime, repo: str) -> str:
     measured = sum(row.invocation_seconds is not None for row in rows)
     exact_open, step_open = (" open", "") if measured else ("", " open")
     for row in reversed(rows):
-        url = f"https://github.com/{quote(repo, safe='/')}/actions/runs/{row.run_id}/attempts/{row.attempt}"
+        url = attempt_url(repo, row)
         exact = f"{row.invocation_seconds:.3f} s" if row.invocation_seconds is not None else "Not recorded"
         attempts.append(
             f'<tr><td>{row.completed_at:%Y-%m-%d %H:%M:%S}Z</td><td><a href="{url}">{row.run_id} / {row.attempt}</a></td>'
@@ -224,6 +247,51 @@ nearest rank, and at least {MIN_SAMPLES} samples. Changes compare completed UTC 
 </main></html>"""
 
 
+def render_summary(rows: list[Observation], now: datetime, repo: str) -> str:
+    """Render the same comparisons as GitHub Markdown with bounded source links."""
+    measured = sum(row.invocation_seconds is not None for row in rows)
+    lines = [
+        "# Bazel build durations", "",
+        f"Refreshed {now:%Y-%m-%d %H:%M:%S} UTC. {len(rows)} completed build attempts; "
+        f"{measured} with invocation timings.", "",
+        f"Percentiles use at least {MIN_SAMPLES} successful measurements from completed UTC periods. "
+        "Deltas compare the preceding period. Other outcomes include failed and cancelled builds.", "",
+    ]
+    for exact, heading in ((True, "Bazel invocation duration"), (False, "GitHub step duration (includes wrapper)")):
+        lines.extend([f"## {heading}", ""])
+        for period, count in PERIODS:
+            lines.extend([
+                f"### {period} comparisons", "",
+                "| UTC dates | Success samples | Other outcomes | p90 | p95 | p99 |",
+                "| --- | ---: | ---: | --- | --- | --- |",
+            ])
+            for label, success, other, values in period_rows(rows, now.date(), period, count, exact):
+                cells = [f"{duration} ({delta})" for duration, delta in (percentile_text(a, b) for a, b in values)]
+                if not cells:
+                    cells = [sparse_status(success), "Not available", "Not available"]
+                lines.append("| " + " | ".join([label, str(success), str(other), *cells]) + " |")
+            lines.append("")
+    lines.extend([
+        f"## Recent source attempts (up to {SUMMARY_ATTEMPTS})", "",
+        "The optional **bazel-build-duration-dashboard** artifact contains the full HTML and CSV.", "",
+    ])
+    if not rows:
+        lines.extend(["No completed build attempts in this history.", ""])
+        return "\n".join(lines)
+    lines.extend([
+        "| Completed UTC | Source run / attempt | Outcome | Step duration | Invocation duration |",
+        "| --- | --- | --- | ---: | ---: |",
+    ])
+    for row in reversed(rows[-SUMMARY_ATTEMPTS:]):
+        exact = f"{row.invocation_seconds:.3f} s" if row.invocation_seconds is not None else "Not recorded"
+        outcome = row.outcome if re.fullmatch(r"[a-z_]+", row.outcome) else "Unknown"
+        lines.append(
+            f"| {row.completed_at:%Y-%m-%d %H:%M:%S} | [{row.run_id} / {row.attempt}]({attempt_url(repo, row)}) "
+            f"| {outcome} | {row.seconds:.2f} s | {exact} |"
+        )
+    return "\n".join([*lines, ""])
+
+
 def write_artifacts(output: Path, rows: list[Observation], now: datetime, repo: str) -> None:
     """Write the dashboard and machine-readable observations together."""
     output.mkdir(parents=True, exist_ok=True)
@@ -240,14 +308,18 @@ def main() -> int:
     parser.add_argument("--repo", default="rahulgade11/craftyard")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--require-private", action="store_true", help="Reject non-private repositories.")
+    parser.add_argument("--summary", type=Path, help="Append Markdown to a GitHub Actions job summary.")
     args = parser.parse_args()
     now = datetime.now(timezone.utc)
     oldest = min(boundaries(now.date(), period, count + 2)[-1] for period, count in PERIODS)
     try:
-        if args.require_private:
+        if args.require_private or args.summary is not None:
             require_private(args.repo)
         rows = collect(args.repo, datetime.combine(oldest, time.min, timezone.utc))
         write_artifacts(args.output, rows, now, args.repo)
+        if args.summary is not None:
+            with args.summary.open("a", encoding="utf-8") as stream:
+                stream.write("\n" + render_summary(rows, now, args.repo))
     except (ValueError, OSError, KeyError, subprocess.TimeoutExpired) as error:
         print(f"build-duration-dashboard: {error}", file=sys.stderr)
         return 1
