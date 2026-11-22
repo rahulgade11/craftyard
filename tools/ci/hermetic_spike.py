@@ -1,5 +1,6 @@
 """Test whether a hosted Linux runner can build and test in one offline boundary."""
 
+import json
 import os
 from pathlib import Path
 import shutil
@@ -14,6 +15,7 @@ from bazel_checks import BAZEL, OFFLINE, prepare_sandbox
 
 SYSTEM_PATH = "/usr/local/bin:/usr/bin:/bin"
 NETWORK_NAMESPACE = Path("/proc/self/ns/net")
+BUILD_PROBE = "//tools/ci/spike:build_probe"
 
 
 def bazel_command(bazelisk, state, install_base, phase):
@@ -51,6 +53,21 @@ def check_boundary(host_namespace, port):
         raise RuntimeError("offline process reached the runner loopback listener")
 
 
+def verify_build_spawn(log):
+    """Require Bazel's execution log to show the probe ran in the Linux sandbox."""
+    records = log.read_text(encoding="utf-8")
+    decoder = json.JSONDecoder()
+    matches = []
+    while records := records.lstrip():
+        entry, end = decoder.raw_decode(records)
+        records = records[end:]
+        if entry.get("targetLabel") == BUILD_PROBE and entry.get("mnemonic") == "Genrule":
+            matches.append(entry)
+    if len(matches) != 1 or matches[0].get("runner") != "linux-sandbox" or matches[0].get("cacheHit"):
+        raise RuntimeError("build probe did not execute in linux-sandbox")
+    print(f"Build spawn verified: {BUILD_PROBE} ran in linux-sandbox", flush=True)
+
+
 def run_offline(state, bazelisk, install_base, host_namespace, port):
     """Build and test cold in the same verified namespace with no strategy fallback."""
     check_boundary(host_namespace, port)
@@ -62,18 +79,24 @@ def run_offline(state, bazelisk, install_base, host_namespace, port):
         "--noremote_accept_cached", "--noremote_upload_local_results", "--symlink_prefix=/",
     ]
     for phase in ("build", "test"):
-        test_flags = [
-            "--nocache_test_results", f"--sandbox_block_path={fixture}",
-            f"--test_env=CRAFTYARD_HOST_PROBE={fixture}",
-            f"--test_env=CRAFTYARD_HOST_NETNS={host_namespace}",
-        ] if phase == "test" else []
+        log = state / "build-spawns.json"
+        if phase == "build":
+            phase_flags = ["--strategy=Genrule=linux-sandbox", f"--execution_log_json_file={log}"]
+        else:
+            phase_flags = [
+                "--nocache_test_results", f"--sandbox_block_path={fixture}",
+                f"--test_env=CRAFTYARD_HOST_PROBE={fixture}",
+                f"--test_env=CRAFTYARD_HOST_NETNS={host_namespace}",
+            ]
         started = monotonic()
         subprocess.run(
             [*bazel_command(bazelisk, state, install_base, phase), phase,
-             *flags, *test_flags, "//..."],
+             *flags, *phase_flags, "//..."],
             check=True,
         )
         print(f"spike {phase}: {monotonic() - started:.3f} s (fresh output base)", flush=True)
+        if phase == "build":
+            verify_build_spawn(log)
 
 
 def run_spike():

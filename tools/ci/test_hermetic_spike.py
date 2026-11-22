@@ -2,12 +2,13 @@
 
 from contextlib import redirect_stdout
 from io import StringIO
+import json
 from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-from hermetic_spike import check_boundary, offline_command, run_offline
+from hermetic_spike import BUILD_PROBE, check_boundary, offline_command, run_offline, verify_build_spawn
 
 
 class HermeticSpikeTest(unittest.TestCase):
@@ -41,9 +42,10 @@ class HermeticSpikeTest(unittest.TestCase):
                 check_boundary("net:[100]", 8080)
             connect.return_value.close.assert_called_once()
 
+    @patch("hermetic_spike.verify_build_spawn")
     @patch("hermetic_spike.subprocess.run")
     @patch("hermetic_spike.check_boundary")
-    def test_fresh_outputs_and_required_probes(self, check, run):
+    def test_fresh_outputs_and_required_probes(self, check, run, verify):
         """Test only after boundary and fixture checks, with independent empty action caches."""
         with tempfile.TemporaryDirectory() as directory, redirect_stdout(StringIO()):
             root = Path(directory)
@@ -57,6 +59,9 @@ class HermeticSpikeTest(unittest.TestCase):
             build, test = [call.args[0] for call in run.call_args_list]
             self.assertIn(f"--output_base={root / 'build'}", build)
             self.assertIn(f"--output_base={root / 'test'}", test)
+            self.assertIn("--strategy=Genrule=linux-sandbox", build)
+            self.assertIn(f"--execution_log_json_file={root / 'build-spawns.json'}", build)
+            verify.assert_called_once_with(root / "build-spawns.json")
             for args in (build, test):
                 self.assertIn("--config=hermetic", args)
                 self.assertIn("--nofetch", args)
@@ -67,3 +72,15 @@ class HermeticSpikeTest(unittest.TestCase):
             self.assertIn(f"--sandbox_block_path={fixture}", test)
             self.assertIn(f"--test_env=CRAFTYARD_HOST_PROBE={fixture}", test)
             self.assertIn("--nocache_test_results", test)
+
+    def test_build_spawn_verification_rejects_fallback_and_cache_hits(self):
+        """Require a real Linux-sandbox record, not just a configured strategy."""
+        probe = {"targetLabel": BUILD_PROBE, "mnemonic": "Genrule", "runner": "linux-sandbox"}
+        with tempfile.TemporaryDirectory() as directory, redirect_stdout(StringIO()):
+            path = Path(directory) / "spawns.json"
+            path.write_text("{}\n" + json.dumps(probe, indent=2), encoding="utf-8")
+            verify_build_spawn(path)
+            for entry in ({}, {**probe, "runner": "local"}, {**probe, "cacheHit": True}):
+                path.write_text(json.dumps(entry), encoding="utf-8")
+                with self.assertRaisesRegex(RuntimeError, "did not execute in linux-sandbox"):
+                    verify_build_spawn(path)

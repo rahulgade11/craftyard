@@ -17,6 +17,9 @@ execution.
 Success requires a reachable host-side loopback listener that the offline
 process cannot reach, a different network namespace, no runner-only
 environment marker in the offline process, and both Bazel commands passing.
+The build also checks Bazel's execution log for an uncached build probe
+spawned under `linux-sandbox`. The normal Python build emits only internal
+actions, so its success alone cannot show that the sandbox ran a build spawn.
 The existing sandboxed test also checks an undeclared host file and its
 network namespace. The job logs prefetch, build, and test wall times
 separately.
