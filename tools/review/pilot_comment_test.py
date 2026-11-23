@@ -23,7 +23,10 @@ class PilotTest(unittest.TestCase):
                 (packet["paths"], {}, "no additional human review needed"),
                 (packet["paths"], {"outstanding_review": True}, "human review required"),
                 (packet["paths"], {"reviewer_opinion": "unavailable"}, "human review required"),
-                ([".github/CODEOWNERS"], {}, "human review required")]:
+                ([".github/CODEOWNERS"], {}, "human review required"),
+                ([".bazelrc"], {}, "human review required"),
+                (["MODULE.bazel"], {}, "human review required"),
+                (["packages/example/BUILD.bazel"], {}, "human review required")]:
             self.assertIn("pilot: " + expect, recommendation(34, a, b, paths, {**result, **overrides}))
 
     def test_comment_lifecycle(self):

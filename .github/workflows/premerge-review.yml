@@ -6,7 +6,8 @@ on:
 
 permissions: {}
 concurrency:
-  group: premerge-pilot-${{ github.event.pull_request.number }}
+  # Ignored metadata edits must not supersede a running assessment.
+  group: premerge-pilot-${{ github.event.pull_request.number }}-${{ github.event.action == 'edited' && github.event.changes.base == null && 'metadata' || 'review' }}
   cancel-in-progress: true
 
 jobs:

@@ -18,7 +18,11 @@ SKILL_REV = "149d7b21f4067765b82e67029730b42d228ef4b4"
 
 
 def review_authority(path):
-    return (path.split("/")[-1] in {"CODEOWNERS", "AGENTS.md"}
+    name = path.rsplit("/", 1)[-1]
+    return (name in {"CODEOWNERS", "AGENTS.md", "BUILD", "BUILD.bazel",
+                     "WORKSPACE", "WORKSPACE.bazel", "MODULE.bazel", "MODULE.bazel.lock",
+                     ".bazelrc", ".bazelignore", ".bazelversion", "pyproject.toml"}
+            or name.endswith((".bzl", ".bazelrc"))
             or path.startswith((".github/", "tools/review/", "tools/ci/")))
 
 
