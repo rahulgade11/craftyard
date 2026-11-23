@@ -100,3 +100,58 @@ before asking a maintainer to label the same pinned diff. Compare both
 recommendations against that label; do not enable enforcement from fixture
 results. Upstream: [Trail of Bits skills](https://github.com/trailofbits/skills/tree/149d7b21f4067765b82e67029730b42d228ef4b4/plugins/differential-review)
 ([CC BY-SA 4.0](https://github.com/trailofbits/skills/blob/149d7b21f4067765b82e67029730b42d228ef4b4/LICENSE)).
+
+## Pre-merge feedback pilot (disabled by default)
+
+`.github/workflows/premerge-review.yml` supports draft and ready PRs, new heads
+and retargets. It has no effect until installed on the trusted default branch
+and explicitly enabled. Its **skill opinion** is distinct from the five-lane
+merge evaluator above: this is a feedback experiment, not clearance to skip
+a required review, CI, or spec validation. CI may still be pending or failed.
+Never configure this workflow as a required passing merge-eligibility check.
+
+An owner must verify that BOTH Actions runner minutes and model inference
+are covered without additional charges. Configure `FACTORY_API_KEY` as an
+Actions secret, set `PREMERGE_MODEL` to the approved model ID, and only then
+set `PREMERGE_APPROVED_NO_COST=true`. This is an operator attestation, **not a
+billing cap**. Disable the variable to stop new reviews; cancel any active run.
+Nothing here creates credentials or changes billing.
+
+The read-only job uses pinned Droid 1.18.0 and a byte-identical snapshot of the
+[experimental shared skill](https://github.com/rahulgade11/shared-agent-skills/blob/90ddef37d3306cea340e523454d0d0950ce7cf97/skills/premerge-review-routing/SKILL.md).
+Update and verify the snapshot explicitly, never fetch instructions from the
+candidate. The model receives the pinned full text diff as untrusted input,
+not a working checkout; its only allowed tool is the task list. Missing
+context, binary/oversize diffs, failed inference or malformed output cannot
+produce a favorable opinion. Only a status enum and digest cross into the
+publisher job. The original five-lane CLI remains available separately.
+
+GitHub's `github-actions[bot]` identity is shared by repository workflows.
+Restrict workflow writers and treat its comments as telemetry, not
+authenticated approvals. For a future enforcement trial, use a dedicated
+publisher and independently verified evidence. A failed publisher is **no
+recommendation**, not an implicit pass.
+
+Run the review before merge on open, reopen and new head, including drafts.
+Keep the reviewer read-only. A separate trusted publisher, serialized per PR,
+uses the current base/head and trusted comparison packet. Never run PR code
+with its comment credential. With an approved runner, the publisher step is:
+
+```sh
+python3 tools/review/pilot_github.py "$PR" "$PACKET" \
+  --publisher-id "$BOT_ID" --maintainer-id "$HUMAN_ID" --publish
+```
+
+Repeat `--maintainer-id` for each eligible human. Use a dedicated publisher
+identity that other workflows cannot impersonate. Retries reuse the same
+comment. A different assessment gets a new comment rather than inheriting old
+votes. A 👍 on the **recommendation comment** agrees with the recommendation
+even when it says a human is needed; 👎 disagrees. Neither is a GitHub review.
+
+After a PR closes, omit the packet and `--publish` to export JSON feedback
+for each assessment. Group by recommendation and revision. Inspect every
+“no additional human review needed” with a disagreement. Report conflicting
+votes and unlabeled coverage separately; lack of feedback is not agreement.
+Reactions are mutable, so timestamp and retain each export before comparing
+periods. This is opt-in feedback, not an independent blinded safety evaluation.
+No automated switch, approval or branch-protection change follows from votes.

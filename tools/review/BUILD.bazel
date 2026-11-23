@@ -7,6 +7,13 @@ py_binary(
 )
 
 py_test(
+    name = "pilot_comment_test",
+    size = "small",
+    imports = ["."],
+    srcs = ["eligibility.py", "pilot_comment.py", "pilot_comment_test.py", "pilot_github.py", "premerge.py"],
+)
+
+py_test(
     name = "eligibility_test",
     size = "small",
     imports = ["."],

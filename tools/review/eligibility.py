@@ -17,9 +17,14 @@ SHA = re.compile(r"[0-9a-f]{40}")
 SKILL_REV = "149d7b21f4067765b82e67029730b42d228ef4b4"
 
 
+def review_authority(path):
+    return (path.split("/")[-1] in {"CODEOWNERS", "AGENTS.md"}
+            or path.startswith((".github/", "tools/review/", "tools/ci/")))
+
+
 def diff_paths(repo, base, head):
     def git(*args):
-        return subprocess.check_output(["git", "-C", repo, *args])
+        return subprocess.check_output(["git", "--no-replace-objects", "-C", repo, *args])
 
     roots = git("merge-base", "--all", base, head).decode().splitlines()
     if len(roots) != 1:
@@ -89,7 +94,9 @@ def compare(base, head, changes, records, review, report):
             result["reasons"].append(f"Missing or malformed {key}.")
             return result
     result.update(findings=review["findings"], limits=review["limits"])
-    if not paths or set(review["reviewed_paths"]) != paths:
+    if any(review_authority(p) for p in paths):
+        result["reasons"].append("Changes to review authority require a person.")
+    elif not paths or set(review["reviewed_paths"]) != paths:
         result["reasons"].append("Reviewed paths do not match the complete PR diff.")
     elif review.get("risk") != "LOW" or review.get("complete") is not True or \
             review["limits"] or review["findings"]:

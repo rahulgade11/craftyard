@@ -1,0 +1,66 @@
+name: Advisory pre-merge review pilot
+
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize, ready_for_review, edited]
+
+permissions: {}
+concurrency:
+  group: premerge-pilot-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    if: >-
+      vars.PREMERGE_APPROVED_NO_COST == 'true' &&
+      vars.PREMERGE_MODEL != '' &&
+      (github.event.action != 'edited' || github.event.changes.base != null)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    permissions:
+      contents: read
+    outputs:
+      opinion: ${{ steps.assess.outputs.opinion }}
+      digest: ${{ steps.assess.outputs.digest }}
+      trusted_sha: ${{ steps.checkout.outputs.commit }}
+    steps:
+      - name: Check out trusted policy only, never the PR branch
+        id: checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - name: Prepare revision-bound diff as data
+        run: python3 tools/review/premerge.py prepare
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Install pinned Linux Droid binary
+        run: python3 tools/review/premerge.py install
+      - name: Run the experimental shared skill
+        id: assess
+        run: python3 tools/review/premerge.py assess
+        env:
+          FACTORY_API_KEY: ${{ secrets.FACTORY_API_KEY }}
+          PILOT_MODEL: ${{ vars.PREMERGE_MODEL }}
+
+  comment:
+    needs: review
+    if: >-
+      always() && !cancelled() && needs.review.result != 'skipped' &&
+      needs.review.outputs.trusted_sha != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ needs.review.outputs.trusted_sha }}
+          persist-credentials: false
+      - name: Comment on this revision without approving or merging
+        run: python3 tools/review/premerge.py publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OPINION: ${{ needs.review.outputs.opinion }}
+          DIGEST: ${{ needs.review.outputs.digest }}
