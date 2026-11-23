@@ -1,12 +1,32 @@
 import unittest
 import json
+from unittest.mock import Mock, patch
 
 from pilot_comment import feedback, recommendation
 from pilot_github import history, run
 from premerge import classify
+from session_review import publish_session
 
 
 class PilotTest(unittest.TestCase):
+    @patch("session_review.diff_paths", return_value=[("README.md", True)])
+    def test_session_handoff(self, paths):
+        a, b = "a"*40, "b"*40
+        meta = dict(baseRefOid=a, headRefOid=b, state="OPEN", reviewDecision="REVIEW_REQUIRED")
+        report = dict(base=a, head=b, reviewed_paths=["README.md"], complete=True,
+                      risk="LOW", limits=[], findings=[], summary="Corrects a typo.")
+        gh = Mock(side_effect=[json.dumps(meta), b"123"])
+        send = Mock()
+        publish_session(42, ".", json.dumps(report).encode(), gh=gh, send=send)
+        pr, packet, publisher, _ = send.call_args.args
+        self.assertEqual((pr, publisher, packet["reviewer_opinion"]), (42, 123, "low"))
+        self.assertTrue(packet["outstanding_review"])
+        send.reset_mock()
+        gh.side_effect = [json.dumps({**meta, "headRefOid": "c"*40})]
+        with self.assertRaisesRegex(ValueError, "stale"):
+            publish_session(42, ".", json.dumps(report).encode(), gh=gh, send=send)
+        send.assert_not_called()
+
     def test_live_opinion_and_missing_evidence(self):
         a, b = "a"*40, "b"*40
         packet = dict(base=a, head=b, paths=["docs/intro.md"])

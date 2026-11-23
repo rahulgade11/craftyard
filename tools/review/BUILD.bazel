@@ -10,7 +10,7 @@ py_test(
     name = "pilot_comment_test",
     size = "small",
     imports = ["."],
-    srcs = ["eligibility.py", "pilot_comment.py", "pilot_comment_test.py", "pilot_github.py", "premerge.py"],
+    srcs = ["eligibility.py", "pilot_comment.py", "pilot_comment_test.py", "pilot_github.py", "premerge.py", "session_review.py"],
 )
 
 py_test(
