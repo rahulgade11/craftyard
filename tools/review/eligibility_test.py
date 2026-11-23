@@ -1,6 +1,7 @@
+import hashlib
 import unittest
 
-from eligibility import evaluate, LANES, POLICY
+from eligibility import compare, evaluate, LANES, POLICY, SKILL_REV
 
 
 class EligibilityTest(unittest.TestCase):
@@ -43,6 +44,29 @@ class EligibilityTest(unittest.TestCase):
                 self.paths.append(change)
                 self.assertEqual(self.verdict(), "human review needed")
                 self.paths.pop()
+
+    def test_differential_review_is_shadow_only(self):
+        self.paths = [("packages/new/src/new/display.py", True)]
+        report = b"# Reviewer report\nDisplay-only change; tests cover formatting.\n"
+        review = dict(base=self.base, head=self.head, policy=POLICY,
+                      skill_revision=SKILL_REV, report_sha256=hashlib.sha256(report).hexdigest(),
+                      reviewed_paths=[self.paths[0][0]], complete=True, risk="LOW",
+                      findings=[], limits=[])
+
+        def route(**overrides):
+            return compare(self.base, self.head, self.paths, self.records,
+                           {**review, **overrides}, report)["routing"]
+
+        self.assertEqual(self.verdict(), "human review needed")
+        self.assertEqual(route(), "no additional human review needed")
+        for changes in (dict(base=self.head), dict(head=self.base), dict(skill_revision="main"),
+                        dict(policy="old"), dict(reviewed_paths=[]), dict(report_sha256="bad"),
+                        dict(findings=["unresolved finding"]), dict(limits=["unread caller"]),
+                        dict(complete=False), dict(risk="HIGH"), dict(limits=None)):
+            with self.subTest(changes=changes):
+                self.assertEqual(route(**changes), "human review required")
+        self.records["ownership"]["status"] = "required"
+        self.assertEqual(route(), "human review required")
 
 
 if __name__ == "__main__":

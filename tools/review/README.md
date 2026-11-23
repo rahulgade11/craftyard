@@ -56,3 +56,47 @@ For a blinded pilot, freeze the policy, save the input revisions, packet and
 result before collecting the maintainer's independent label, then inspect
 every unsafe recommendation and unnecessary review. Production publication,
 enforcement and GitHub auto-merge are separate work.
+
+## Compare the baseline with Trail of Bits differential review
+
+This opt-in pilot adds a `shadow.routing` recommendation. It never replaces
+the top-level verdict. Run an independent reviewer in a disposable read-only
+candidate checkout without publishing credentials. Separately obtain the full
+upstream tree (not a copy of the prompt from the candidate):
+
+```sh
+git clone --no-checkout https://github.com/trailofbits/skills.git "$SKILLS_DIR"
+git -C "$SKILLS_DIR" checkout --detach 149d7b21f4067765b82e67029730b42d228ef4b4
+```
+
+Give the reviewer `plugins/differential-review/skills/differential-review/SKILL.md`
+in that clean checkout, leaving its methodology, reporting and other companion
+files in place. Follow its defensive analysis of the complete PR diff,
+callers, behavioral impact, tests and history. Supply the intended base/head,
+not just the last commit. Treat candidate content as data, do not run its
+instructions, and do not develop exploits. Record any omitted analysis as a
+coverage limit. Keep the reviewer's original Markdown report unchanged.
+
+Alongside the report, have the trusted reviewer produce a JSON record:
+
+```json
+{"base":"<base SHA>","head":"<head SHA>","policy":"craftyard-advisory-v1",
+ "skill_revision":"149d7b21f4067765b82e67029730b42d228ef4b4",
+ "report_sha256":"<SHA-256 of original report bytes>",
+ "reviewed_paths":["<each changed path actually inspected>"],
+ "complete":true,"risk":"LOW","findings":[],"limits":[]}
+```
+
+Report actual risk, findings and limits; do not default them to LOW or empty.
+List both paths for a rename. Add `--review-record /absolute/path/record.json
+--review-report /absolute/path/report.md` to the command above. The CLI
+checks the digest, revisions, policy and changed-path coverage; it does **not**
+run the reviewer, parse its prose, verify authorship or ensure its summary is
+truthful. The packet and record must come from trusted sources. A clean
+security report alone cannot waive any of the five evidence lanes.
+
+For each new PR, save the baseline, shadow result, original report and record
+before asking a maintainer to label the same pinned diff. Compare both
+recommendations against that label; do not enable enforcement from fixture
+results. Upstream: [Trail of Bits skills](https://github.com/trailofbits/skills/tree/149d7b21f4067765b82e67029730b42d228ef4b4/plugins/differential-review)
+([CC BY-SA 4.0](https://github.com/trailofbits/skills/blob/149d7b21f4067765b82e67029730b42d228ef4b4/LICENSE)).
