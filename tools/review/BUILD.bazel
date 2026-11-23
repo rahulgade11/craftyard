@@ -1,0 +1,14 @@
+load("@rules_python//python:defs.bzl", "py_binary", "py_test")
+
+py_binary(
+    name = "merge_eligibility",
+    srcs = ["eligibility.py"],
+    main = "eligibility.py",
+)
+
+py_test(
+    name = "eligibility_test",
+    size = "small",
+    imports = ["."],
+    srcs = ["eligibility.py", "eligibility_test.py"],
+)
