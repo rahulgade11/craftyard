@@ -30,12 +30,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
   checkpoint:
+    if: ${{ github.run_attempt == '1' }}
     needs: classify
     name: checkpoint ${{ needs.classify.outputs.state }}
     runs-on: ubuntu-24.04
     steps:
       - run: echo 'Classifier checkpoint only. No review performed.'
   report:
+    if: ${{ github.run_attempt == '1' }}
     needs: [classify, checkpoint]
     runs-on: ubuntu-24.04
     steps:

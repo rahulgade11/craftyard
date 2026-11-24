@@ -66,9 +66,15 @@ def previous(read, repo, number, run_id, sequence, created):
                 continue
             if (run["path"] != WORKFLOW or run["event"] != "workflow_run"
                     or run["repository"]["full_name"] != repo or run["head_branch"] != "main"
-                    or run["run_number"] >= sequence or run["status"] != "completed"):
+                    or run["run_number"] >= sequence):
                 raise ValueError("ambiguous or superseded run ordering")
-            jobs = read(f"{root}/runs/{run['id']}/attempts/1/jobs?per_page=100")
+            # The list entry reports the latest attempt, including selective reruns.
+            first = f"{root}/runs/{run['id']}/attempts/1"
+            attempt = read(first)
+            if (attempt["id"] != run["id"] or attempt["run_attempt"] != 1
+                    or attempt["head_sha"] != run["head_sha"] or attempt["status"] != "completed"):
+                raise ValueError("incomplete or misbound first attempt")
+            jobs = read(f"{first}/jobs?per_page=100")
             if jobs["total_count"] != len(jobs["jobs"]):
                 raise ValueError("incomplete job readback")
             records = [j["name"][11:] for j in jobs["jobs"]
@@ -83,7 +89,7 @@ def previous(read, repo, number, run_id, sequence, created):
                         or phase != ("REQUESTED" if prior.eligible else "INACTIVE")):
                     raise ValueError("misbound checkpoint")
                 return State(prior, Phase[phase])
-            if run["conclusion"] not in ("cancelled", "failure", "timed_out"):
+            if attempt["conclusion"] not in ("cancelled", "failure", "timed_out"):
                 raise ValueError("missing checkpoint from a completed classification")
         if len(runs["workflow_runs"]) < 100:
             if next_number:

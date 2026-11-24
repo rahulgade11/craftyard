@@ -21,11 +21,16 @@ class HostedTests(unittest.TestCase):
                         created_at=self.pr["created_at"])
         self.runs = []
         self.jobs = {}
+        self.first_attempts = {}
         self.sequence = 0
 
     def read(self, path):
         if path == "repos/org/demo/pulls/8":
             return self.pr
+        if path.endswith("/attempts/1"):
+            run_id = int(path.split("/runs/")[1].split("/")[0])
+            return self.first_attempts.get(run_id) or dict(
+                next(r for r in self.runs if r["id"] == run_id), run_attempt=1)
         if path.endswith("attempts/1/jobs?per_page=100"):
             records = self.jobs[int(path.split("/runs/")[1].split("/")[0])]
             return dict(total_count=len(records), jobs=records)
@@ -93,6 +98,26 @@ class HostedTests(unittest.TestCase):
         self.pr["labels"] = [dict(name="Hold")]
         self.assertIn("invalidate prior assessment.", self.invoke("labeled"))
         self.assertIn("skip.", self.invoke("edited"))
+
+    def test_failed_first_checkpoint_then_successful_selective_rerun(self):
+        self.invoke("opened")
+        self.jobs[1][0]["conclusion"] = "failure"
+        self.first_attempts[1] = dict(self.runs[0], run_attempt=1, conclusion="failure")
+        self.runs[0].update(run_attempt=2, conclusion="success")
+        self.assertIn("request advisory assessment", self.invoke("edited"))
+        self.assertIn("skip.", self.invoke("edited"))
+
+    def test_checkpoint_and_report_are_first_attempt_jobs(self):
+        workflow = (Path(__file__).resolve().parents[2] / h.WORKFLOW).read_text()
+        for job in ("checkpoint", "report"):
+            with self.subTest(job=job):
+                body = workflow.split(f"\n  {job}:\n", 1)[1]
+                lines = []
+                for line in body.splitlines():
+                    if line and not line.startswith("    "):
+                        break
+                    lines.append(line)
+                self.assertIn("    if: ${{ github.run_attempt == '1' }}", lines)
 
     def test_stale_or_missing_evidence_fails(self):
         self.sequence = 1  # a deleted run is not proof there was no commit
