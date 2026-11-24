@@ -11,7 +11,7 @@ import dependency_report as report
 
 
 class UpdateTests(unittest.TestCase):
-    def test_enrollment_output(self):
+    def test_read_only_candidate_report(self):
         """Drive the workflow entry point with API and git responses, never a token."""
         repo = "sample/repo"
         base = dict(repo=dict(full_name=repo), sha="base", ref="main")
@@ -26,7 +26,7 @@ class UpdateTests(unittest.TestCase):
         commit = dict(author=dict(id=gate.BOT), commit=dict(verification=dict(verified=True)))
         old = '[project]\ndependencies = ["sample==1"]\n'
         raw = ":100644 100644 abc def M\0packages/kvdb/pyproject.toml\0"
-        for result, path, expected in [("success", raw, "node=PR_sample\nhead=head\n"),
+        for result, path, expected in [("success", raw, "Manual review required"),
                                        ("failure", raw, ""), ("pending", raw, ""),
                                        ("success", raw.replace("packages/kvdb/pyproject.toml", "README.md"), "")]:
             with tempfile.TemporaryDirectory() as tmp:
@@ -38,14 +38,26 @@ class UpdateTests(unittest.TestCase):
                 with patch.dict(os.environ, GITHUB_REPOSITORY=repo, GITHUB_EVENT_PATH=str(event),
                                 GITHUB_OUTPUT=str(output)), patch.object(gate, "api", side_effect=responses), \
                         patch.object(gate, "git", side_effect=refs):
-                    gate.candidate()
-                self.assertEqual(output.read_text(), expected)
+                    summary = gate.candidate()
+                if expected:
+                    self.assertIn(expected, summary)
+                else:
+                    self.assertIsNone(summary)
+                self.assertEqual(output.read_text(), "")
 
     def test_report(self):
         self.assertEqual(report.compare("tool", "1.9", "2.0"), "- UPDATE: tool 1.9 → 2.0")
         self.assertEqual(report.compare("tool", "2.0", "2.0"), "- Current: tool 2.0")
         with self.assertRaises(ValueError):
             report.compare("tool", "1.9", "2.0rc1")
+
+    def test_equivalent_release_spellings(self):
+        for short, padded in [("1.0", "1.0.0"), ("0.1.0", "0.1.0.0")]:
+            for a, b in [(short, padded), (padded, short)]:
+                with self.subTest(a=a, b=b):
+                    self.assertEqual(report.compare("tool", a, b), f"- Current: tool {a}")
+                    before = f'[project]\ndependencies = ["sample=={a}"]\n'
+                    self.assertFalse(gate.library_update(before, before.replace(a, b)))
 
     def test_run_evidence(self):
         run = dict(event="pull_request", path=gate.WORKFLOW, id=1, run_attempt=1, head_sha="new")

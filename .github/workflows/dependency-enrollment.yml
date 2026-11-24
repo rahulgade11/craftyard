@@ -1,4 +1,4 @@
-name: Enroll tested library updates
+name: Report tested library-only diffs
 on:
   workflow_run:
     workflows: ["Hermetic Bazel checks"]
@@ -7,8 +7,8 @@ permissions: {}
 jobs:
   inspect:
     if: >-
-      vars.DEPENDABOT_ENROLLMENT == 'true' &&
       github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.actor.id == 49699333 &&
       github.event.workflow_run.conclusion == 'success'
     permissions:
       actions: read
@@ -16,33 +16,13 @@ jobs:
       contents: read
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    outputs:
-      head: ${{ steps.inspect.outputs.head }}
-      node: ${{ steps.inspect.outputs.node }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - id: inspect
+      - name: Report for manual review only
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 tools/ci/dependency_gate.py
-  enroll:
-    needs: inspect
-    if: needs.inspect.outputs.head != ''
-    permissions:
-      contents: write
-    runs-on: ubuntu-24.04
-    steps:
-      - name: Request native auto-merge for the tested OID only
-        env:
-          GH_TOKEN: ${{ github.token }}
-          NODE: ${{ needs.inspect.outputs.node }}
-          HEAD: ${{ needs.inspect.outputs.head }}
-        run: >-
-          gh api graphql -f node="$NODE" -f head="$HEAD"
-          -f query='mutation($node:ID!,$head:GitObjectID!){
-          enablePullRequestAutoMerge(input:{pullRequestId:$node,expectedHeadOid:$head}){
-          pullRequest{number}}}'
+        run: python3 tools/ci/dependency_gate.py >> "$GITHUB_STEP_SUMMARY"

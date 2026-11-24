@@ -19,16 +19,13 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-          fetch-depth: 0
-      - name: Recheck scope if native enrollment survived a revision change
+      - name: Refuse existing native enrollment on Dependabot PRs
         env:
-          ENROLLED_BOT: ${{ github.event.pull_request.user.id == 49699333 && github.event.pull_request.auto_merge != null }}
-          BASE: ${{ github.event.pull_request.base.sha }}
-          HEAD: ${{ github.event.pull_request.head.sha }}
+          ENROLLED: ${{ github.event.pull_request.user.id == 49699333 && github.event.pull_request.auto_merge != null }}
         run: |
-          if [ "$ENROLLED_BOT" = true ]; then
-            git show "$BASE:tools/ci/dependency_gate.py" > "$RUNNER_TEMP/dependency_gate.py"
-            python3 -I "$RUNNER_TEMP/dependency_gate.py" "$BASE" "$HEAD"
+          if [ "$ENROLLED" = true ]; then
+            echo "Disable native auto-merge and trigger fresh CI before proceeding."
+            exit 1
           fi
       - name: Test the CI helpers
         run: python3 -m unittest discover -s tools/ci -v

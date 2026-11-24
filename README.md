@@ -49,37 +49,33 @@ runner or adopting a new shared skill; document new holds here with a reason.
    results, errors and PR limits. Use **Check for updates** to retry. Inspect
    **Actions → Dependency pin report** for manual updates or lookup errors;
    failed/quota-limited lookups are not evidence of currency.
-2. Before setting `DEPENDABOT_ENROLLMENT=true`, enable native auto-merge and
-   merge commits. Require PRs and the up-to-date GitHub Actions `bazel` job on
-   `main` (strict branch protection), preserve required reviews/other checks,
-   prevent bypass by automation, and protect workflow/policy changes. Ensure
-   any additional required test gates fail closed rather than returning
-   skipped/neutral when their tests did not run. Leave enrollment **off** if
-   equivalent rules cannot be enforced. The enrollment token needs repository
-   contents write for the native mutation; it never checks out code or calls
-   an immediate merge/approve API. Do not grant a PAT or bypass to fix a denial.
-3. The inspector reads a completed PR CI attempt from the default branch.
-   It requires the current bot PR and signed bot-authored head, exact base and
-   head, normal same-repo pip branch, and a successful latest `bazel` job
-   including a successful Linux test step. It inspects immutable Git blobs as
-   data. Only stable, increasing, exact **external runtime library** pins in
-   the existing manifests qualify. Added dependencies, build tools, workspace
-   versions, new lockfile formats, file-mode changes and mixed updates require
-   manual review. No Python lockfile exists to allow today; introduce a
-   validated manifest/lock comparison before widening this policy.
-4. The separate writer requests native auto-merge with `expectedHeadOid`; an
-   intervening push invalidates that request. Branch rules still control the
-   merge. Each new revision needs fresh CI; CI rechecks scope if an existing
-   native enrollment survives an update. On a failed scope recheck, turn off
-   enrollment for that PR and review the new changes manually.
-5. Record job links for all four configurations and the weekend run. In an
-   authorized protected test repository, exercise a real external library pin
-   (this repo currently has none): confirm exactly one bot PR for an outdated
-   pin and none when current, retain a pending required review while inspecting
-   native enrollment, then satisfy it and record the merged SHA. Repeat with
-   failed/pending tests, a new head, and an unrelated PR; verify none merge or
-   enroll on stale results. Record checks, heads and native merge events.
-   Local fixtures cannot demonstrate any of these hosted outcomes.
+2. **Neither Python manifest is eligible for native auto-merge.** Bazel tests
+   workspace source; they do not resolve the changed runtime pin, attest the
+   installed distribution/version, or exercise the installed package. The
+   library-diff workflow reports matches for manual review only. It has no
+   writer, and `DEPENDABOT_ENROLLMENT` cannot turn enrollment on.
+3. Before rollout, disable any existing native enrollment on Dependabot PRs
+   and retire any previous writer. Removing a workflow does not revoke an
+   existing request. If those requests cannot be cleared, a maintainer must
+   disable native auto-merge at repository level and verify none remain.
+   PR CI rejects an event that reports existing bot enrollment; that check is
+   defense in depth, **not** a trusted merge rule.
+4. To restore automatic merging, first establish a trusted, non-skippable
+   required rule outside candidate control. For every new head it must verify
+   signed bot provenance, same-repo PR identity, the complete allowed diff
+   against the current base, and fresh passing checks. Require exact-pin
+   installation and a functional test of the installed consumer in an
+   isolated runner without write credentials. Bind the evidence to the
+   current base/head and lockfile (if present). A job name, PR-controlled
+   workflow, or `expectedHeadOid` on the initial request is not sufficient.
+   If branch rules cannot enforce this at merge time, keep enrollment absent.
+5. Record weekend and update-job links for each ecosystem/directory. Verify
+   in an authorized hosted repository that outdated pins produce one PR and
+   current pins none. Before restoring a writer, demonstrate that replacing
+   an enrolled head invalidates old provenance, scope and installation evidence
+   and that missing, skipped, cancelled, pending or failed evidence blocks
+   merging. Record both the blocked head and a qualifying merged head; local
+   fixtures do not demonstrate those hosted outcomes.
 
 ## KV latency benchmark
 

@@ -6,7 +6,8 @@ import os
 from pathlib import Path
 import re
 import subprocess
-import sys
+
+from release_version import version
 
 BOT = 49699333
 MANIFESTS = {"packages/kvdb/pyproject.toml", "packages/kvscale/pyproject.toml"}
@@ -31,7 +32,7 @@ def library_update(before, after):
         x, y = PIN.fullmatch(a), PIN.fullmatch(b)
         if not x or not y or x[1] != y[1] or re.sub("[-_.]+", "-", x[1].lower()).startswith("craftyard-"):
             return False
-        if tuple(map(int, y[2].split("."))) <= tuple(map(int, x[2].split("."))):
+        if version(y[2]) <= version(x[2]):
             return False
         if before.count(f'"{a}"') != 1:
             return False
@@ -109,11 +110,9 @@ def candidate():
     git("-c", "credential.helper=!gh auth git-credential", "fetch", "--no-tags",
         "origin", f"refs/pull/{number}/head")
     if git("rev-parse", "FETCH_HEAD").strip() == head and library_diff(base, head):
-        with open(os.environ["GITHUB_OUTPUT"], "a") as output:
-            print(f"node={pr['node_id']}\nhead={head}", file=output)
+        return (f"Library-only diff on tested head `{head}`. Manual review required: "
+                "neither manifest has exact-pin installation and runtime evidence.")
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 3:
-        sys.exit(0 if library_diff(*sys.argv[1:]) else 1)
-    candidate()
+    print(candidate() or "No verified library-only candidate. No enrollment requested.")

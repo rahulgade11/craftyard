@@ -6,6 +6,7 @@ import re
 import sys
 from urllib.request import urlopen
 
+from release_version import version
 
 def field(path, pattern):
     values = re.findall(pattern, Path(path).read_text(), re.MULTILINE)
@@ -17,12 +18,6 @@ def field(path, pattern):
 def remote(url):
     with urlopen(url, timeout=20) as response:
         return json.load(response)
-
-
-def version(value):
-    if not re.fullmatch(r"\d+(?:\.\d+)*", value):
-        raise ValueError("Expected a stable numeric version")
-    return tuple(map(int, value.split(".")))
 
 
 def compare(name, current, latest):
