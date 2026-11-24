@@ -18,6 +18,8 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       state: ${{ steps.classify.outputs.state }}
+      decision: ${{ steps.classify.outputs.decision }}
+      previous: ${{ steps.classify.outputs.previous }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -33,3 +35,14 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - run: echo 'Classifier checkpoint only. No review performed.'
+  report:
+    needs: [classify, checkpoint]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Report committed classification only
+        env:
+          STATE: ${{ needs.classify.outputs.state }}
+          DECISION: ${{ needs.classify.outputs.decision }}
+          PREVIOUS: ${{ needs.classify.outputs.previous }}
+        run: |
+          printf 'Classification only; **no code review performed**. %s\n\nPrevious: %s\n\nCommitted checkpoint: `%s`\n' "$DECISION" "$PREVIOUS" "$STATE" >> "$GITHUB_STEP_SUMMARY"

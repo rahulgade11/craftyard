@@ -14,22 +14,28 @@ class HostedTests(unittest.TestCase):
         self.policy, self.head = "a" * 40, "b" * 40
         self.pr = dict(number=8, base=dict(repo=dict(full_name=self.repo), ref="main",
                                            sha=self.policy), head=dict(sha=self.head),
-                       state="open", draft=False, labels=[])
-        self.run = dict(id=1, run_number=1, head_sha=self.policy, head_branch="main",
+                       state="open", draft=False, labels=[], created_at="2026-01-01T00:00:00Z")
+        self.template = dict(head_sha=self.policy, head_branch="main",
                         display_title="Classify PR 8", path=h.WORKFLOW, event="workflow_run",
-                        repository=dict(full_name=self.repo), status="completed")
-        self.records = []
+                        repository=dict(full_name=self.repo), status="completed",
+                        created_at=self.pr["created_at"])
+        self.runs = []
+        self.jobs = {}
+        self.sequence = 0
 
     def read(self, path):
         if path == "repos/org/demo/pulls/8":
             return self.pr
         if path.endswith("attempts/1/jobs?per_page=100"):
-            return dict(total_count=len(self.records), jobs=self.records)
+            records = self.jobs[int(path.split("/runs/")[1].split("/")[0])]
+            return dict(total_count=len(records), jobs=records)
         if path.endswith("advisory-classifier.yml/runs?event=workflow_run&branch=main&per_page=100&page=1"):
-            return dict(workflow_runs=[self.run] if self.records else [])
+            return dict(workflow_runs=self.runs)
         self.fail(path)
 
     def invoke(self, action, *, event_head=None):
+        self.sequence += 1
+        seq = self.sequence
         signal = [8, self.policy, event_head or self.pr["head"]["sha"], self.pr["draft"],
                   self.pr["state"] == "open", bool(self.pr["labels"]), action]
         with tempfile.TemporaryDirectory() as d:
@@ -40,12 +46,43 @@ class HostedTests(unittest.TestCase):
                 conclusion="success", repository=dict(full_name=self.repo)))))
             with patch.dict(os.environ, dict(files, GITHUB_REPOSITORY=self.repo,
                             GITHUB_SHA=self.policy, GITHUB_REF="refs/heads/main",
-                            GITHUB_RUN_ATTEMPT="1", GITHUB_RUN_ID="2", GITHUB_RUN_NUMBER="2")
+                            GITHUB_RUN_ATTEMPT="1", GITHUB_RUN_ID=str(seq),
+                            GITHUB_RUN_NUMBER=str(seq))
                             ), patch.object(h, "api", self.read):
-                h.main()
-            record = Path(files["GITHUB_OUTPUT"]).read_text().strip().split("=", 1)[1]
-            self.records = [dict(name="checkpoint " + record, conclusion="success")]
-            return Path(files["GITHUB_STEP_SUMMARY"]).read_text()
+                try:
+                    h.main()
+                finally:
+                    self.runs.insert(0, dict(self.template, id=seq, run_number=seq,
+                                             conclusion="failure"))
+                    self.jobs[seq] = []
+            outputs = dict(line.split("=", 1) for line in Path(files["GITHUB_OUTPUT"])
+                           .read_text().splitlines())
+            record = outputs["state"]
+            self.jobs[seq] = [dict(name="checkpoint " + record, conclusion="success")]
+            self.runs[0]["conclusion"] = "success"
+            summary = Path(files["GITHUB_STEP_SUMMARY"])
+            self.precommit_report = summary.read_text() if summary.exists() else ""
+            return outputs.get("decision", self.precommit_report)
+
+    def test_superseded_open_then_first_current_observation(self):
+        with self.assertRaisesRegex(ValueError, "superseded"):
+            self.invoke("opened", event_head="c" * 40)
+        self.assertIn("request advisory assessment", self.invoke("synchronize"))
+        self.assertIn("skip", self.invoke("edited"))
+
+    def test_cancellation_between_proposal_and_checkpoint(self):
+        self.pr["draft"] = True
+        self.invoke("opened")
+        self.pr["draft"] = False
+        proposal = self.invoke("ready_for_review")
+        self.assertIn("request advisory assessment", proposal)
+        # Cancel before commit, then process the same observation again.
+        self.jobs[2][0]["conclusion"] = self.runs[0]["conclusion"] = "cancelled"
+        self.assertNotIn("request advisory assessment", self.precommit_report)
+        self.assertEqual(proposal, self.invoke("edited"))
+        # Cancel only the downstream report: successful checkpoint still counts.
+        self.runs[0]["conclusion"] = "cancelled"
+        self.assertIn("skip", self.invoke("edited"))
 
     def test_checkpoint_lifecycle(self):
         self.assertIn("request advisory assessment", self.invoke("opened"))
@@ -58,15 +95,18 @@ class HostedTests(unittest.TestCase):
         self.assertIn("skip.", self.invoke("edited"))
 
     def test_stale_or_missing_evidence_fails(self):
+        self.sequence = 1  # a deleted run is not proof there was no commit
         with self.assertRaisesRegex(ValueError, "no retained"):
             self.invoke("edited")
+        self.sequence = 0
+        self.runs.clear()
         self.invoke("opened")
         with self.assertRaisesRegex(ValueError, "superseded"):
             self.invoke("edited", event_head="c" * 40)
-        self.run["head_sha"] = "d" * 40
+        self.runs[-1]["head_sha"] = "d" * 40
         with self.assertRaisesRegex(ValueError, "misbound"):
             self.invoke("edited")
-        self.run["event"] = "pull_request"
+        self.runs[-1]["event"] = "pull_request"
         with self.assertRaisesRegex(ValueError, "ordering"):
             self.invoke("edited")
 
