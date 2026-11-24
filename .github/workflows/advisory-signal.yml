@@ -1,0 +1,13 @@
+name: Advisory PR snapshot signal
+run-name: >-
+  [${{ github.event.number }},"${{ github.event.pull_request.base.sha }}","${{ github.event.pull_request.head.sha }}",${{ github.event.pull_request.draft }},${{ github.event.pull_request.state == 'open' }},${{ contains(github.event.pull_request.labels.*.name, 'hold') }},"${{ github.event.action }}"]
+on:
+  pull_request_target:
+    branches: [main]
+    types: [opened, reopened, synchronize, edited, closed, converted_to_draft, ready_for_review, labeled, unlabeled]
+permissions: {}
+jobs:
+  signal:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo 'Snapshot signal only; no checkout or review.'
