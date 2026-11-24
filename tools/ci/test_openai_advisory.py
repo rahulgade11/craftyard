@@ -1,0 +1,230 @@
+"""Exercise both workflow commands; only the GitHub and provider boundaries are fakes."""
+
+from contextlib import ExitStack
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+import openai_advisory as a
+from review_packet import packet
+
+
+class DispatchTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.repo = self.root / "objects"
+        subprocess.run(["git", "init", "--bare", "-q", self.repo], check=True)
+        self.base = self.commit("one \n")
+        self.head = self.commit("one\n", self.base)
+        self.slug = "rahulgade11/craftyard"
+        self.env = dict(GITHUB_SHA=self.base, GITHUB_REF="refs/heads/main",
+                        GITHUB_EVENT_NAME="workflow_run", GITHUB_RUN_ATTEMPT="1",
+                        GITHUB_RUN_ID="123", GITHUB_REPOSITORY=self.slug,
+                        REVIEW_ENABLED="true", REVIEW_LOW_POLICY="prose-whitespace-v1",
+                        GITHUB_OUTPUT=str(self.root / "output"),
+                        GITHUB_STEP_SUMMARY=str(self.root / "summary"))
+        self.comments = []
+        self.labels = []
+        self.active = True
+        self.configure("REQUEST")
+        self.ask = Mock(side_effect=self.model)
+
+    def git(self, args, data):
+        return subprocess.check_output(["git", "-C", self.repo, *args], input=data).decode().strip()
+
+    def commit(self, content, parent=None, *, code=False):
+        # Inert fixture objects, no checkout, git credentials, identity or network needed.
+        blob = self.git(["hash-object", "-w", "--stdin"], content.encode())
+        if code:
+            caller = self.git(["hash-object", "-w", "--stdin"], b"from value import value\n")
+            unit = self.git(["hash-object", "-w", "--stdin"], b"from value import value\nassert value() == 1\n")
+            pkg = self.git(["mktree"], (f"100644 blob {blob}\tvalue.py\n"
+                            f"100644 blob {caller}\tcaller.py\n100644 blob {unit}\ttest_value.py\n").encode())
+            packages = self.git(["mktree"], f"040000 tree {pkg}\texample\n".encode())
+            tree = self.git(["mktree"], f"040000 tree {packages}\tpackages\n".encode())
+        else:
+            docs = self.git(["mktree"], f"100644 blob {blob}\tnote.txt\n".encode())
+            tree = self.git(["mktree"], f"040000 tree {docs}\tdocs\n".encode())
+        parents = f"parent {parent}\n" if parent else ""
+        who = "fixture <fixture@example.invalid> 1 +0000"
+        return self.git(["hash-object", "-t", "commit", "-w", "--stdin"],
+                        f"tree {tree}\n{parents}author {who}\ncommitter {who}\n\nfixture\n".encode())
+
+    def configure(self, decision):
+        self.env["STATE"] = json.dumps([self.slug, self.base, 43, self.base, self.head,
+                                        False, True, False, "REQUESTED", decision])
+        self.env["REVIEW_EXPORT_SHA256"] = a.digest(self.collect(a.binding(self.env)))
+
+    def collect(self, b):
+        return packet(self.repo, b)
+
+    def read(self, path):
+        root = f"repos/{self.slug}"
+        if path == root + "/pulls/43":
+            return dict(number=43, base=dict(repo=dict(full_name=self.slug), ref="main",
+                                             sha=self.base), head=dict(sha=self.head),
+                        state="open", draft=False, labels=self.labels)
+        if path == root + "/branches/main":
+            return dict(commit=dict(sha=self.base))
+        if path == root + "/actions/workflows/advisory-classifier.yml":
+            return dict(state="active" if self.active else "disabled_manually")
+        if path == root + "/issues/43/comments?per_page=100&page=1":
+            return self.comments
+        if path.startswith(root + "/issues/comments/"):
+            return self.comments[int(path.rsplit("/", 1)[1]) - 1]
+        self.fail(path)
+
+    def send(self, path, body):
+        self.assertEqual(path, f"repos/{self.slug}/issues/43/comments")
+        c = dict(id=len(self.comments) + 1, user=dict(id=a.BOT_ID), body=body,
+                 issue_url=f"https://api.github.com/repos/{self.slug}/issues/43")
+        self.comments.append(c)
+        return c
+
+    def model(self, p, key):
+        self.assertEqual(key, "offline-test-only")
+        self.assertNotIn(key, a.wire(p))
+        b = p["binding"]
+        return dict(base=b["base"], head=b["head"], policy=b["policy"], model=a.MODEL,
+                    packet_sha256=a.digest(p), reviewed_paths=p["paths"], risk="LOW",
+                    complete=True, limitations=[], findings=[], routing=a.LOW)
+
+    def command(self, verb):
+        with ExitStack() as stack:
+            env = dict(self.env)
+            if verb == "review":
+                env["OPENAI_API_KEY"] = "offline-test-only"
+            stack.enter_context(patch.dict(os.environ, env, clear=True))
+            stack.enter_context(patch.object(sys, "argv", ["advisory", verb]))
+            for name, fake in [("api", self.read), ("post", self.send), ("provider", self.ask),
+                               ("fetch_packet", self.collect)]:
+                stack.enter_context(patch.object(a, name, fake))
+            a.main()
+        if verb == "review":
+            out = Path(env["GITHUB_OUTPUT"]).read_text().splitlines()[-1]
+            self.env["EVIDENCE"] = out.split("=", 1)[1]
+
+    def test_committed_request_publish_replay_and_new_head(self):
+        self.command("review")
+        self.command("publish")
+        self.command("publish")
+        self.assertEqual(len(self.comments), 1)
+        self.assertTrue(self.comments[0]["body"].startswith(a.LOW))
+        old = self.head
+        self.head = self.commit("two\n", old)
+        self.configure("INVALIDATE+REQUEST")
+        with self.assertRaisesRegex(ValueError, "stale"):
+            self.command("publish")
+        self.command("review")
+        self.command("publish")
+        self.assertEqual(len(self.comments), 2)
+        self.assertIn(self.head, self.comments[1]["body"])
+        self.assertTrue(self.comments[1]["body"].startswith(a.HUMAN))
+        self.assertEqual(self.ask.call_count, 2)
+
+    def test_malformed_or_missing_output_requires_human(self):
+        self.ask.side_effect = lambda p, key: {}
+        self.command("review")
+        self.command("publish")
+        self.assertIn(a.UNAVAILABLE, self.comments[0]["body"])
+        self.assertTrue(self.comments[0]["body"].startswith(a.HUMAN))
+        self.env["EVIDENCE"] = "{}"
+        with self.assertRaises(ValueError):
+            self.command("publish")
+        self.assertEqual(len(self.comments), 1)
+
+    def test_code_diff_and_context_reach_provider_and_finding_reaches_comment(self):
+        self.base = self.commit("def value(): return 1\n", code=True)
+        self.head = self.commit("def value(): return 0\n", self.base, code=True)
+        self.env["GITHUB_SHA"] = self.base
+        self.configure("REQUEST")
+        def assess(p, key):
+            path = "packages/example/value.py"
+            self.assertEqual(p["paths"], [path])
+            self.assertIn("-def value(): return 1", p["diff"])
+            self.assertIn("+def value(): return 0", p["diff"])
+            self.assertIn("packages/example/caller.py", p["files"][self.head])
+            self.assertIn("packages/example/test_value.py", p["files"][self.head])
+            return dict(self.model(p, key), findings=[dict(path=path, line=1,
+                                                            reason="incorrect behavior")])
+        self.ask.side_effect = assess
+        self.command("review")
+        self.command("publish")
+        self.assertTrue(self.comments[0]["body"].startswith(a.HUMAN))
+        self.assertIn("incorrect behavior", self.comments[0]["body"])
+
+    def test_low_requires_approved_policy_complete_evidence_and_no_conflicts(self):
+        p = self.collect(a.binding(self.env))
+        r = self.model(p, "offline-test-only")
+        self.assertEqual(a.opinion(p, r, {}), a.HUMAN)
+        for fields in (dict(complete=False), dict(risk="UNKNOWN"), dict(routing=a.HUMAN),
+                       dict(limitations=["missing caller context"])):
+            self.assertEqual(a.opinion(p, dict(r, **fields), self.env), a.HUMAN)
+        for fields in (dict(reviewed_paths=[]), dict(policy=self.head), dict(extra="ignored")):
+            with self.assertRaises(ValueError):
+                a.opinion(p, dict(r, **fields), self.env)
+
+    def test_no_export_without_consent_or_supported_packet(self):
+        self.env["REVIEW_EXPORT_SHA256"] = ""
+        self.command("review")
+        self.assertIn(a.UNAVAILABLE, self.env["EVIDENCE"])
+        self.collect = Mock(side_effect=ValueError("unsupported mode"))
+        self.command("review")
+        self.command("publish")
+        self.assertIn(a.HUMAN, self.comments[0]["body"])
+        self.ask.assert_not_called()
+
+    def test_hold_shutdown_and_skip_cannot_publish(self):
+        self.command("review")
+        self.labels = [dict(name="hold")]
+        with self.assertRaises(ValueError):
+            self.command("publish")
+        self.labels = []
+        self.active = False
+        with self.assertRaises(ValueError):
+            self.command("publish")
+        self.active = True
+        self.env["STATE"] = self.env["STATE"].replace('"REQUEST"', '"SKIP"')
+        with self.assertRaises(ValueError):
+            self.command("review")
+        self.assertFalse(self.comments)
+        self.ask.assert_called_once()
+
+    def test_transport_pins_no_tools_and_strict_schema(self):
+        p = self.collect(a.binding(self.env))
+        report = self.model(p, "offline-test-only")
+        with patch.object(a.http.client, "HTTPSConnection") as factory:
+            conn = factory.return_value
+            response = conn.getresponse.return_value
+            response.status = 200
+            response.read.return_value = a.wire(dict(model=a.MODEL, choices=[
+                dict(finish_reason="stop", message=dict(content=a.wire(report)))])).encode()
+            self.assertEqual(a.provider(p, "offline-test-only"), report)
+            factory.assert_called_once_with("api.openai.com", timeout=60)
+            method, url, raw, _ = conn.request.call_args.args
+            self.assertEqual((method, url), ("POST", "/v1/chat/completions"))
+            payload = json.loads(raw)
+            self.assertNotIn("tools", payload)
+            self.assertTrue(payload["response_format"]["json_schema"]["strict"])
+            self.assertNotIn("offline-test-only", raw)
+            response.status = 429
+            with self.assertRaises(ValueError):
+                a.provider(p, "offline-test-only")
+
+    def test_workflow_dispatch_and_secret_separation(self):
+        w = (Path(__file__).resolve().parents[2] /
+             ".github/workflows/advisory-classifier.yml").read_text()
+        review, publisher = w.split("\n  review_diff:\n")[1].split("\n  publish_review:\n")
+        self.assertIn("needs: [classify, checkpoint]", review)
+        self.assertNotIn(": write", review)
+        self.assertIn("request advisory assessment.", review)
+        self.assertIn("needs: [classify, checkpoint, review_diff]", publisher)
+        self.assertNotIn("secrets.", publisher)
+        self.assertNotIn("environment:", publisher)
