@@ -47,7 +47,13 @@ PR-head check. Leave the unrelated Factory pilot off.
 ## What is actually evidenced
 
 Only `REQUEST` and `INVALIDATE+REQUEST` from a successful first-attempt
-checkpoint dispatch. Before export the helper reads a pinned bare Git diff,
+checkpoint dispatch. A separate workflow verifies the completed classifier
+attempt and its checkpoint job via the Actions API. Waiting for its environment
+approval does not hold the classifier lock. Only the publisher serializes
+comment writes for a PR; the live pins and hold are checked again after approval.
+Before export the helper reads a diff rendered from sorted tree entries and raw
+blobs (not checkout-specific Git diff settings). Recompute any pre-change
+export digest before opting in. The packet includes the canonical diff,
 full old/new changed file text, sibling package/tool Python sources and tests,
 README and spec context. No candidate checkout, executable, dependency install,
 tool calls, packet artifact or model transcript. Unsupported topology, large
@@ -62,7 +68,8 @@ human-required, explicitly **not** a completed review. A failed job, stale
 snapshot, disabled workflow or uncertain comment readback is not a pass.
 Check the run summary and the bot-authored revision-specific comment. A
 duplicate signal skips; a replay of an identical publication reuses the same
-comment. Conflicting prior content is not overwritten. No selective reruns or
+comment and retains its original run link, even on a distinct run ID.
+Conflicting prior content is not overwritten. No selective reruns or
 automatic retry after an ambiguous POST. If reporting fails, seek human review.
 
 Checks immediately before and after publication limit races; GitHub does not

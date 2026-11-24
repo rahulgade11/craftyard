@@ -1,0 +1,85 @@
+name: OpenAI advisory dispatch
+on:
+  workflow_run:
+    workflows: [Advisory event classification]
+    types: [completed]
+permissions: {}
+jobs:
+  committed:
+    if: >-
+      github.run_attempt == '1' && vars.OPENAI_ADVISORY_ENABLED == 'true' &&
+      github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.run_attempt == 1
+    permissions:
+      actions: read
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    outputs:
+      state: ${{ steps.lookup.outputs.state }}
+      pr: ${{ steps.lookup.outputs.pr }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - id: lookup
+        run: python3 tools/ci/openai_advisory.py committed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REVIEW_ENABLED: ${{ vars.OPENAI_ADVISORY_ENABLED }}
+  review_diff:
+    name: OpenAI differential review (advisory, not approval)
+    needs: committed
+    if: >-
+      github.run_attempt == '1' && vars.OPENAI_ADVISORY_ENABLED == 'true' &&
+      needs.committed.outputs.state != ''
+    environment: openai-advisory
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      evidence: ${{ steps.review.outputs.evidence }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - id: review
+        run: python3 tools/ci/openai_advisory.py review
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_ADVISORY_KEY }}
+          STATE: ${{ needs.committed.outputs.state }}
+          REVIEW_ENABLED: ${{ vars.OPENAI_ADVISORY_ENABLED }}
+          REVIEW_EXPORT_SHA256: ${{ vars.OPENAI_ADVISORY_EXPORT_SHA256 }}
+          REVIEW_LOW_POLICY: ${{ vars.OPENAI_ADVISORY_LOW_POLICY }}
+  publish_review:
+    name: Publish revision-specific advisory (not a PR-head check)
+    needs: [committed, review_diff]
+    concurrency:
+      group: openai-advisory-comment-${{ needs.committed.outputs.pr }}
+      cancel-in-progress: false
+    if: ${{ github.run_attempt == '1' && vars.OPENAI_ADVISORY_ENABLED == 'true' }}
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+      issues: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - run: python3 tools/ci/openai_advisory.py publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STATE: ${{ needs.committed.outputs.state }}
+          EVIDENCE: ${{ needs.review_diff.outputs.evidence }}
+          REVIEW_ENABLED: ${{ vars.OPENAI_ADVISORY_ENABLED }}
+          REVIEW_EXPORT_SHA256: ${{ vars.OPENAI_ADVISORY_EXPORT_SHA256 }}
+          REVIEW_LOW_POLICY: ${{ vars.OPENAI_ADVISORY_LOW_POLICY }}

@@ -3,6 +3,7 @@
 import http.client
 import json
 import os
+from pathlib import Path
 import re
 import subprocess
 import sys
@@ -16,6 +17,40 @@ HUMAN = "human review required"
 LOW = "no additional human review needed"
 UNAVAILABLE = "unavailable: no validated provider review"
 BOT_ID = 41898282  # github-actions[bot] on github.com
+
+
+def committed(env, source, read):
+    """Read a successful checkpoint from the triggering classifier's first attempt."""
+    repo, sha = env["GITHUB_REPOSITORY"], env["GITHUB_SHA"]
+    rid = source["id"]
+    if (repo != "rahulgade11/craftyard" or type(rid) is not int or rid < 1
+            or env["REVIEW_ENABLED"] != "true" or env["GITHUB_RUN_ATTEMPT"] != "1"
+            or env["GITHUB_EVENT_NAME"] != "workflow_run" or env["GITHUB_REF"] != "refs/heads/main"):
+        raise ValueError("unexpected dispatch")
+    first = f"repos/{repo}/actions/runs/{rid}/attempts/1"
+    for run in (source, read(first)):
+        if (run["id"] != rid or run["run_attempt"] != 1 or run["repository"]["full_name"] != repo
+                or run["path"] != ".github/workflows/advisory-classifier.yml"
+                or run["event"] != "workflow_run" or run["head_branch"] != "main"
+                or run["head_sha"] != sha or run["status"] != "completed"
+                or run["conclusion"] != "success" or run["display_title"] != source["display_title"]):
+            raise ValueError("invalid classifier provenance")
+    jobs = read(f"{first}/jobs?per_page=100")
+    if jobs["total_count"] != len(jobs["jobs"]):
+        raise ValueError("partial classifier history")
+    [job] = [j for j in jobs["jobs"] if j["name"].startswith("checkpoint ")]
+    if job["conclusion"] != "success" or job["head_sha"] != sha:
+        raise ValueError("uncommitted checkpoint")
+    state = parse(job["name"][11:])
+    owner, policy, pr, base, head, draft, opened, held, phase, decision = state
+    s = snapshot(owner, policy, [pr, base, head, draft, opened, held])
+    if (source["display_title"] != f"Classify PR {pr}" or owner != repo or base != policy
+            or policy != sha or phase != ("REQUESTED" if s.eligible else "INACTIVE")):
+        raise ValueError("misbound checkpoint")
+    if decision in ("SKIP", "INVALIDATE"):
+        return None
+    binding(dict(env, STATE=wire(state)))
+    return state
 
 
 def binding(env):
@@ -35,7 +70,8 @@ def current(b, read):
     s = live(read, b["repo"], b["pr"], b["policy"])
     if (not s.eligible or s.revision.head != b["head"]
             or read(root + "/branches/main")["commit"]["sha"] != b["base"]
-            or read(root + "/actions/workflows/advisory-classifier.yml")["state"] != "active"):
+            or any(read(root + "/actions/workflows/" + name)["state"] != "active"
+                   for name in ("advisory-classifier.yml", "openai-advisory.yml"))):
         raise ValueError("PR, policy or workflow no longer current")
 
 
@@ -192,7 +228,9 @@ def publish(env, read, collect, send, evidence):
         routing = opinion(p, report, env)
         reason = ("Complete LOW review under approved prose-whitespace policy." if routing == LOW
                   else "No qualifying complete LOW review under approved prose-whitespace policy.")
-        details = "Provider assessment (not repository routing):\n```json\n" + wire(report) + "\n```"
+        stable = dict(report, reviewed_paths=sorted(report["reviewed_paths"]),
+                      findings=sorted(report["findings"], key=wire), limitations=sorted(report["limitations"]))
+        details = "Provider assessment (not repository routing):\n```json\n" + wire(stable) + "\n```"
     elif evidence != dict(binding=b, status=UNAVAILABLE):
         raise ValueError("unsupported evidence")
     marker = "<!-- craftyard-openai-advisory:" + digest(b) + " -->"
@@ -222,7 +260,13 @@ def publish(env, read, collect, send, evidence):
     else:
         cid = send(url, body)["id"]
     saved = read(f"{root}/comments/{int(cid)}")
-    if (saved["user"]["id"] != BOT_ID or saved["body"] != body
+    # Preserve the first publication's evidence link. Only its positive decimal
+    # run ID is variable; all recommendation text, evidence, URL origin and pins match.
+    before, after = body.split(link)
+    same = saved["body"] == body or (matches and re.fullmatch(
+        re.escape(before + link.rsplit("/", 1)[0] + "/") + r"[1-9][0-9]*" + re.escape(after),
+        saved["body"]))
+    if (saved["user"]["id"] != BOT_ID or not same
             or saved["issue_url"] != f"https://api.github.com/{root}/{b['pr']}"):
         raise ValueError("comment readback mismatch or conflicting recommendation")
     current(b, read)
@@ -231,7 +275,13 @@ def publish(env, read, collect, send, evidence):
 
 def main():
     env = os.environ
-    if sys.argv[1:] == ["review"]:
+    if sys.argv[1:] == ["committed"]:
+        event = parse(Path(env["GITHUB_EVENT_PATH"]).read_bytes())
+        state = committed(env, event["workflow_run"], api)
+        if state is not None:
+            with open(env["GITHUB_OUTPUT"], "a") as out:
+                print("state=" + wire(state), "pr=" + str(state[2]), sep="\n", file=out)
+    elif sys.argv[1:] == ["review"]:
         evidence = review(env, api, fetch_packet, lambda p: provider(p, env["OPENAI_API_KEY"]))
         with open(env["GITHUB_OUTPUT"], "a") as out:
             print("evidence=" + wire(evidence), file=out)

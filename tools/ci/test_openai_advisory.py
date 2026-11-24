@@ -73,7 +73,8 @@ class DispatchTests(unittest.TestCase):
                         state="open", draft=False, labels=self.labels)
         if path == root + "/branches/main":
             return dict(commit=dict(sha=self.base))
-        if path == root + "/actions/workflows/advisory-classifier.yml":
+        if path in (root + "/actions/workflows/advisory-classifier.yml",
+                    root + "/actions/workflows/openai-advisory.yml"):
             return dict(state="active" if self.active else "disabled_manually")
         if path == root + "/issues/43/comments?per_page=100&page=1":
             return self.comments
@@ -128,6 +129,39 @@ class DispatchTests(unittest.TestCase):
         self.assertIn(self.head, self.comments[1]["body"])
         self.assertTrue(self.comments[1]["body"].startswith(a.HUMAN))
         self.assertEqual(self.ask.call_count, 2)
+
+    def test_export_approval_does_not_own_classifier_lock(self):
+        workflows = Path(__file__).resolve().parents[2] / ".github/workflows"
+        classifier = (workflows / "advisory-classifier.yml").read_text()
+        self.assertIn("concurrency:", classifier)
+        self.assertNotIn("environment: openai-advisory", classifier)
+        consumer = (workflows / "openai-advisory.yml").read_text()
+        self.assertIn("workflows: [Advisory event classification]", consumer)
+        self.assertIn("environment: openai-advisory", consumer)
+        self.assertNotIn("group: advisory-classifier-", consumer)
+
+    def test_distinct_run_reuses_identical_comment_but_rejects_conflict(self):
+        self.command("review")
+        self.command("publish")
+        original = self.comments[0].copy()
+        self.env["GITHUB_RUN_ID"] = "456"
+        self.command("publish")
+        self.assertEqual(self.comments, [original])
+        self.env["REVIEW_LOW_POLICY"] = ""
+        with self.assertRaisesRegex(ValueError, "conflicting recommendation"):
+            self.command("publish")
+        self.assertEqual(self.comments, [original])
+
+    def test_independent_object_stores_produce_same_export_digest(self):
+        binding = a.binding(self.env)
+        self.git(["update-ref", "refs/heads/trial", self.head], b"")
+        clone = self.root / "independent"
+        subprocess.run(["git", "clone", "--quiet", "--bare", "--no-local",
+                        str(self.repo), str(clone)], check=True)
+        for key, value in [("diff.noprefix", "true"), ("color.diff", "always"),
+                           ("core.abbrev", "12"), ("diff.algorithm", "histogram")]:
+            subprocess.run(["git", "-C", clone, "config", key, value], check=True)
+        self.assertEqual(a.digest(packet(self.repo, binding)), a.digest(packet(clone, binding)))
 
     def test_malformed_or_missing_output_requires_human(self):
         self.ask.side_effect = lambda p, key: {}
@@ -220,11 +254,38 @@ class DispatchTests(unittest.TestCase):
 
     def test_workflow_dispatch_and_secret_separation(self):
         w = (Path(__file__).resolve().parents[2] /
-             ".github/workflows/advisory-classifier.yml").read_text()
+             ".github/workflows/openai-advisory.yml").read_text()
         review, publisher = w.split("\n  review_diff:\n")[1].split("\n  publish_review:\n")
-        self.assertIn("needs: [classify, checkpoint]", review)
+        self.assertIn("needs: committed", review)
         self.assertNotIn(": write", review)
-        self.assertIn("request advisory assessment.", review)
-        self.assertIn("needs: [classify, checkpoint, review_diff]", publisher)
+        self.assertIn("needs.committed.outputs.state != ''", review)
+        self.assertIn("needs: [committed, review_diff]", publisher)
         self.assertNotIn("secrets.", publisher)
         self.assertNotIn("environment:", publisher)
+
+    def test_completed_checkpoint_dispatch_while_old_approval_waits(self):
+        old = self.env.copy()
+        source = dict(id=123, repository=dict(full_name=self.slug), run_attempt=1,
+                      head_branch="main", head_sha=self.base, status="completed",
+                      conclusion="success", path=".github/workflows/advisory-classifier.yml",
+                      event="workflow_run", display_title="Classify PR 43")
+        def read(path):
+            if path.endswith("/runs/123/attempts/1"):
+                return source
+            if path.endswith("/runs/123/attempts/1/jobs?per_page=100"):
+                return dict(total_count=1, jobs=[dict(name="checkpoint " + self.env["STATE"],
+                            conclusion="success", head_sha=self.base)])
+            self.fail(path)
+        self.assertEqual(a.committed(self.env, source, read)[-1], "REQUEST")
+        self.head = self.commit("new head\n", self.head)
+        self.configure("INVALIDATE+REQUEST")
+        self.assertEqual(a.committed(self.env, source, read)[-1], "INVALIDATE+REQUEST")
+        with self.assertRaises(ValueError):
+            a.review(old, self.read, self.collect, self.ask)
+        state = json.loads(self.env["STATE"])
+        state[-3:] = [True, "INACTIVE", "INVALIDATE"]
+        self.env["STATE"] = json.dumps(state)
+        self.assertIsNone(a.committed(self.env, source, read))
+        with self.assertRaises(ValueError):
+            a.committed(self.env, dict(source, path="other.yml"), read)
+        self.ask.assert_not_called()
