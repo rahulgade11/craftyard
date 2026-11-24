@@ -26,7 +26,7 @@ class UpdateTests(unittest.TestCase):
         commit = dict(author=dict(id=gate.BOT), commit=dict(verification=dict(verified=True)))
         old = '[project]\ndependencies = ["sample==1"]\n'
         raw = ":100644 100644 abc def M\0packages/kvdb/pyproject.toml\0"
-        for result, path, expected in [("success", raw, "Manual review required"),
+        for result, path, expected in [("success", raw, "Advisory only"),
                                        ("failure", raw, ""), ("pending", raw, ""),
                                        ("success", raw.replace("packages/kvdb/pyproject.toml", "README.md"), "")]:
             with tempfile.TemporaryDirectory() as tmp:

@@ -6,7 +6,20 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from bazel_checks import BAZEL, build_without_network, prepare_sandbox, run_hermetic_tests
+from bazel_checks import BAZEL, build_without_network, prepare_sandbox, run_hermetic_tests, verify_checkout
+
+
+class CheckoutTest(unittest.TestCase):
+    @patch("bazel_checks.subprocess.check_output")
+    def test_exact_merge_parents_from_shallow_object(self, git):
+        git.return_value = b"tree t\nparent b\nparent h\nauthor test\n\nsubject\n"
+        verify_checkout("b", "h")
+        for parents in [("h", "b"), ("b2", "h"), ("b", "h2")]:
+            with self.assertRaises(ValueError):
+                verify_checkout(*parents)
+        git.return_value = b"tree t\nparent b\nauthor test\n\nparent h\n"
+        with self.assertRaises(ValueError):
+            verify_checkout("b", "h")
 
 
 class SandboxPreparationTest(unittest.TestCase):

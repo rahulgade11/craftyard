@@ -19,6 +19,11 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+      - name: Tested PR ${{ github.event.pull_request.number }} base ${{ github.event.pull_request.base.sha }} head ${{ github.event.pull_request.head.sha }}
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: python3 tools/ci/bazel_checks.py verify-checkout
       - name: Refuse existing native enrollment on Dependabot PRs
         env:
           ENROLLED: ${{ github.event.pull_request.user.id == 49699333 && github.event.pull_request.auto_merge != null }}

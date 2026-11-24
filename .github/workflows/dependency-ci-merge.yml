@@ -1,0 +1,32 @@
+name: Merge verified Dependabot updates after CI
+on:
+  workflow_run:
+    workflows: ["Hermetic Bazel checks"]
+    types: [completed]
+permissions: {}
+jobs:
+  merge:
+    if: >-
+      vars.DEPENDABOT_CI_MERGE == 'true' &&
+      github.repository == 'rahulgade11/craftyard' &&
+      github.ref == 'refs/heads/main' &&
+      github.event.workflow_run.workflow_id == 425333360 &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.actor.id == 49699333
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      pull-requests: read
+      contents: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify current evidence and request one normal expected-head merge
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEPENDABOT_CI_MERGE: ${{ vars.DEPENDABOT_CI_MERGE }}
+        run: python3 tools/ci/dependency_ci_merge.py

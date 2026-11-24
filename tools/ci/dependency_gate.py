@@ -110,7 +110,7 @@ def candidate():
     git("-c", "credential.helper=!gh auth git-credential", "fetch", "--no-tags",
         "origin", f"refs/pull/{number}/head")
     if git("rev-parse", "FETCH_HEAD").strip() == head and library_diff(base, head):
-        return (f"Library-only diff on tested head `{head}`. Manual review required: "
+        return (f"Library-only diff on tested head `{head}`. Advisory only: "
                 "neither manifest has exact-pin installation and runtime evidence.")
 
 
