@@ -33,6 +33,8 @@ class DispatchTests(unittest.TestCase):
         self.comments = []
         self.labels = []
         self.active = True
+        self.history = []
+        self.jobs = {}
         self.configure("REQUEST")
         self.ask = Mock(side_effect=self.model)
 
@@ -60,13 +62,35 @@ class DispatchTests(unittest.TestCase):
     def configure(self, decision):
         self.env["STATE"] = json.dumps([self.slug, self.base, 43, self.base, self.head,
                                         False, True, False, "REQUESTED", decision])
+        run = self.record(json.loads(self.env["STATE"]))
+        self.env["REQUEST_ID"] = str(run["id"])
         self.env["REVIEW_EXPORT_SHA256"] = a.digest(self.collect(a.binding(self.env)))
+
+    def record(self, state, *, checkpoint="success", conclusion="success"):
+        seq = len(self.history) + 1
+        run = dict(id=9000+seq, run_number=seq, repository=dict(full_name=self.slug),
+                   run_attempt=1, head_branch="main", head_sha=self.base, status="completed",
+                   conclusion=conclusion, path=".github/workflows/advisory-classifier.yml",
+                   event="workflow_run", display_title="Classify PR 43")
+        self.history.insert(0, run)
+        self.jobs[run["id"]] = [dict(name="checkpoint " + json.dumps(state),
+                                     conclusion=checkpoint, status="completed",
+                                     run_id=run["id"], head_sha=self.base)]
+        return run
 
     def collect(self, b):
         return packet(self.repo, b)
 
     def read(self, path):
         root = f"repos/{self.slug}"
+        if path == root + "/actions/workflows/advisory-classifier.yml/runs?per_page=100&page=1":
+            return dict(total_count=len(self.history), workflow_runs=self.history)
+        if "/actions/runs/" in path:
+            rid = int(path.split("/runs/")[1].split("/")[0])
+            if path.endswith("/attempts/1"):
+                return next(r for r in self.history if r["id"] == rid)
+            if path.endswith("/attempts/1/jobs?per_page=100"):
+                return dict(total_count=len(self.jobs[rid]), jobs=self.jobs[rid])
         if path == root + "/pulls/43":
             return dict(number=43, base=dict(repo=dict(full_name=self.slug), ref="main",
                                              sha=self.base), head=dict(sha=self.head),
@@ -252,11 +276,76 @@ class DispatchTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 a.provider(p, "offline-test-only")
 
+    def test_same_head_hold_release_replaces_request(self):
+        self.command("review")
+        old = dict(self.env)
+        state = json.loads(self.env["STATE"])
+        self.record(state[:7] + [True, "INACTIVE", "INVALIDATE"])
+        self.configure("REQUEST")
+        replacement = self.env
+        self.env = old
+        with self.assertRaises(ValueError):
+            self.command("review")
+        with self.assertRaises(ValueError):
+            self.command("publish")
+        self.env = replacement
+        with self.assertRaises(ValueError):
+            self.command("publish")  # same bytes, but old provider evidence
+        self.command("review")
+        self.command("publish")
+        self.assertEqual(len(self.comments), 1)
+        self.assertEqual(self.ask.call_count, 2)
+
+    def test_successful_checkpoint_outlives_failed_or_cancelled_report(self):
+        for conclusion in ("failure", "cancelled"):
+            with self.subTest(conclusion=conclusion):
+                run = self.record(json.loads(self.env["STATE"]), conclusion=conclusion)
+                self.assertEqual(a.committed(self.env, run, self.read)[-1], "REQUEST")
+                self.env["REQUEST_ID"] = str(run["id"])
+                self.command("review")
+                self.command("publish")
+                self.jobs[run["id"]][0]["conclusion"] = conclusion
+                with self.assertRaisesRegex(ValueError, "uncommitted"):
+                    a.committed(self.env, run, self.read)
+                with self.assertRaisesRegex(ValueError, "uncommitted"):
+                    self.command("review")
+        self.assertEqual(len(self.comments), 2)
+
+    def test_duplicate_skip_preserves_request_but_ledger_gap_withholds(self):
+        state = json.loads(self.env["STATE"])
+        state[-1] = "SKIP"
+        self.record(state)
+        self.record(state)
+        self.command("review")
+        self.command("publish")
+        p = self.ask.call_args.args[0]
+        self.assertEqual(p["request_id"], int(self.env["REQUEST_ID"]))
+        self.assertIn(a.digest(p), self.comments[0]["body"])
+        self.history.pop(1)
+        with self.assertRaisesRegex(ValueError, "incomplete classifier history"):
+            self.command("review")
+        with self.assertRaisesRegex(ValueError, "incomplete classifier history"):
+            self.command("publish")
+        self.ask.assert_called_once()
+
+    def test_replacement_during_provider_call_disqualifies_result(self):
+        def replace_request(p, key):
+            self.record(json.loads(self.env["STATE"]))
+            return self.model(p, key)
+        self.ask.side_effect = replace_request
+        with self.assertRaisesRegex(ValueError, "superseded"):
+            self.command("review")
+        self.assertNotIn("EVIDENCE", self.env)
+        self.assertFalse(self.comments)
+
     def test_workflow_dispatch_and_secret_separation(self):
         w = (Path(__file__).resolve().parents[2] /
              ".github/workflows/openai-advisory.yml").read_text()
         review, publisher = w.split("\n  review_diff:\n")[1].split("\n  publish_review:\n")
         self.assertIn("needs: committed", review)
+        self.assertNotIn("workflow_run.conclusion == 'success'", w)
+        for job in (review, publisher):
+            self.assertIn("REQUEST_ID: ${{ github.event.workflow_run.id }}", job)
         self.assertNotIn(": write", review)
         self.assertIn("needs.committed.outputs.state != ''", review)
         self.assertIn("needs: [committed, review_diff]", publisher)
@@ -274,7 +363,7 @@ class DispatchTests(unittest.TestCase):
                 return source
             if path.endswith("/runs/123/attempts/1/jobs?per_page=100"):
                 return dict(total_count=1, jobs=[dict(name="checkpoint " + self.env["STATE"],
-                            conclusion="success", head_sha=self.base)])
+                            conclusion="success", status="completed", run_id=123, head_sha=self.base)])
             self.fail(path)
         self.assertEqual(a.committed(self.env, source, read)[-1], "REQUEST")
         self.head = self.commit("new head\n", self.head)

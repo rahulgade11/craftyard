@@ -48,9 +48,16 @@ PR-head check. Leave the unrelated Factory pilot off.
 
 Only `REQUEST` and `INVALIDATE+REQUEST` from a successful first-attempt
 checkpoint dispatch. A separate workflow verifies the completed classifier
-attempt and its checkpoint job via the Actions API. Waiting for its environment
+attempt and its checkpoint job via the Actions API. Failure or cancellation
+of the later report cannot undo an independently verified successful checkpoint;
+a missing, failed or cancelled checkpoint cannot dispatch. Waiting for its environment
 approval does not hold the classifier lock. Only the publisher serializes
-comment writes for a PR; the live pins and hold are checked again after approval.
+comment writes for a PR. Before export and publication it checks live PR pins,
+hold and workflow state and walks the classifier ledger back to the originating
+run ID (first attempt only). Later `SKIP` checkpoints with the identical active
+snapshot preserve the request. Invalidation or replacement, even at identical
+SHAs after a hold/release, retires it. A visible gap, ambiguous checkpoint,
+in-progress same-PR attempt, or history beyond ten pages withholds the action.
 Before export the helper reads a diff rendered from sorted tree entries and raw
 blobs (not checkout-specific Git diff settings). Recompute any pre-change
 export digest before opting in. The packet includes the canonical diff,
@@ -61,6 +68,10 @@ changes, binary content or unusual modes are withheld, never truncated to pass.
 Cross-package or external context is not guaranteed. Findings are bounded
 reason codes with file/line locations, not arbitrary model prose.
 
+The owner digest authorizes exact source bytes. The trusted dispatcher adds
+the originating classifier run ID to the provider packet; the provider must
+echo the digest of **that** packet. Evidence, comment identity and replay checks
+are specific to the original request, not just the PR revision.
 Reviewer output is passed through a job output to the publisher and validated
 against a freshly reconstructed approved packet, exact revision, model, all
 paths and allowed field types/values. Missing/invalid provider output yields
@@ -72,6 +83,7 @@ comment and retains its original run link, even on a distinct run ID.
 Conflicting prior content is not overwritten. No selective reruns or
 automatic retry after an ambiguous POST. If reporting fails, seek human review.
 
+History checks use GitHub's visible Actions history, not a tamper-proof audit log.
 Checks immediately before and after publication limit races; GitHub does not
 offer a comment POST conditional on PR head. Comments are historical and
 apply only to their printed pins. The run and comment are advisory, not proof

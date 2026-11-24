@@ -8,7 +8,7 @@ jobs:
   committed:
     if: >-
       github.run_attempt == '1' && vars.OPENAI_ADVISORY_ENABLED == 'true' &&
-      github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.run_attempt == 1
+      github.event.workflow_run.run_attempt == 1
     permissions:
       actions: read
       contents: read
@@ -52,6 +52,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_ADVISORY_KEY }}
+          REQUEST_ID: ${{ github.event.workflow_run.id }}
           STATE: ${{ needs.committed.outputs.state }}
           REVIEW_ENABLED: ${{ vars.OPENAI_ADVISORY_ENABLED }}
           REVIEW_EXPORT_SHA256: ${{ vars.OPENAI_ADVISORY_EXPORT_SHA256 }}
@@ -80,6 +81,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           STATE: ${{ needs.committed.outputs.state }}
           EVIDENCE: ${{ needs.review_diff.outputs.evidence }}
+          REQUEST_ID: ${{ github.event.workflow_run.id }}
           REVIEW_ENABLED: ${{ vars.OPENAI_ADVISORY_ENABLED }}
           REVIEW_EXPORT_SHA256: ${{ vars.OPENAI_ADVISORY_EXPORT_SHA256 }}
           REVIEW_LOW_POLICY: ${{ vars.OPENAI_ADVISORY_LOW_POLICY }}
