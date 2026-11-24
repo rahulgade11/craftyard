@@ -1,10 +1,12 @@
 """One normal merge request after revision-bound checks; candidate blobs are data only."""
 
+from http.client import HTTPSConnection
 import json
 import os
 from pathlib import Path
 import re
 import subprocess
+import time
 from urllib.parse import urlencode
 
 from dependency_gate import BOT, MANIFESTS, WORKFLOW, git, library_update
@@ -51,17 +53,19 @@ def verify_diff(number, base, head, branch):
     require(git("rev-parse", "FETCH_HEAD").strip() == head, "superseded git head")
     raw = git("diff", "--no-renames", "--raw", "-z", base, head).split("\0")
     require(raw[-1] == "" and len(raw) > 1 and len(raw) % 2 == 1, "empty or unknown diff")
+    route = None
     for meta, path in zip(raw[0:-1:2], raw[1::2]):
         fields = meta.split()
         require(fields[:2] == [":100644", "100644"] and fields[-1] == "M", "not a regular edit")
         if branch.startswith("dependabot/github_actions/") and path in ACTION_FILES:
-            check = action_update
+            route, check = "workflow", action_update
         elif branch.startswith("dependabot/pip/") and path in MANIFESTS:
-            check = library_update
+            route, check = "package", library_update
         else:
             raise Hold("unsupported path or CI/policy change")
         require(check(git("show", f"{base}:{path}"), git("show", f"{head}:{path}")),
                 "not an isolated version bump")
+    return route
 
 
 def expected_steps(number, base, head):
@@ -108,19 +112,25 @@ def verify_run(run):
 
 def current_pr(get, event, base):
     head, branch = event["head_sha"], event["head_branch"]
-    query = urlencode(dict(state="open", base="main", head=f"rahulgade11:{branch}", per_page=2))
+    owner = REPO.split("/", 1)[0]
+    query = urlencode(dict(state="open", base="main", head=f"{owner}:{branch}", per_page=2))
     found = get(f"pulls?{query}")
     require(len(found) == 1, "no unique open PR for branch")
     n = found[0]["number"]
     require(type(n) is int and n > 0, "invalid PR number")
-    pr = get(f"pulls/{n}")
-    require(pr["number"] == n and pr["state"] == "open" and not pr["merged"]
+    for attempt in range(3):
+        pr = get(f"pulls/{n}")
+        require(pr["number"] == n and pr["state"] == "open" and not pr["merged"]
             and pr["draft"] is False and pr["auto_merge"] is None and pr["user"]["id"] == BOT
             and pr["base"]["repo"]["full_name"] == pr["head"]["repo"]["full_name"] == REPO
             and pr["base"]["ref"] == "main" and pr["base"]["sha"] == base
-            and pr["head"]["ref"] == branch and pr["head"]["sha"] == head
-            and pr["mergeable"] is True and pr["mergeable_state"] == "clean",
-            "PR not current, clean, open and bot-owned")
+            and pr["head"]["ref"] == branch and pr["head"]["sha"] == head,
+                "PR not current, open and bot-owned")
+        if pr["mergeable"] is None and pr["mergeable_state"] == "unknown" and attempt < 2:
+            time.sleep(2)
+            continue
+        require(pr["mergeable"] is True and pr["mergeable_state"] == "clean", "PR not clean")
+        break
     latest = get(f"actions/workflows/{WORKFLOW_ID}/runs?event=pull_request&head_sha={head}&per_page=1")
     require(len(latest["workflow_runs"]) == 1, "no current CI run")
     run, = latest["workflow_runs"]
@@ -136,7 +146,7 @@ def current_pr(get, event, base):
     return pr
 
 
-def decide(enabled, event, base, get, diff, put):
+def decide(enabled, event, base, get, diff, put, *, mode):
     if enabled != "true":
         return "Disabled"
     verify_run(event)
@@ -144,10 +154,14 @@ def decide(enabled, event, base, get, diff, put):
     pr = current_pr(get, event, base)
     n = pr["number"]
     verify_commits(get(f"pulls/{n}/commits?per_page=100"), pr["commits"], base, head)
-    diff(n, base, head, event["head_branch"])
+    route = diff(n, base, head, event["head_branch"])
+    require(route in ("workflow", "package"), "unrecognized credential route")
     jobs = get(f"actions/runs/{event['id']}/attempts/{event['run_attempt']}/jobs?per_page=100")
     verify_jobs(jobs, event, n, base, head)
     require(current_pr(get, event, base)["number"] == n, "PR association changed")
+    if mode == "inspect":
+        return route
+    require(mode == route, "credential route does not match verified diff")
     result = put(f"pulls/{n}/merge", head)
     if result.get("merged") is not True:
         raise RuntimeError("GitHub did not confirm merge; do not retry automatically")
@@ -155,12 +169,22 @@ def decide(enabled, event, base, get, diff, put):
 
 
 def get(path):
-    return json.loads(subprocess.check_output(["gh", "api", f"{ROOT}/{path}"]))
+    return json.loads(subprocess.check_output(["gh", "api", f"{ROOT}/{path}"], timeout=10))
 
 
-def put(path, head):
-    return json.loads(subprocess.check_output(["gh", "api", "--method", "PUT", f"{ROOT}/{path}",
-                                              "-f", f"sha={head}", "-f", "merge_method=merge"]))
+def put(path, head, token):
+    require(token, "merge credential unavailable; no fallback")
+    connection = HTTPSConnection("api.github.com", timeout=20)
+    try:
+        connection.request("PUT", f"/{ROOT}/{path}", json.dumps({"sha": head, "merge_method": "merge"}),
+                           {"Authorization": f"Bearer {token}", "Content-Type": "application/json",
+                            "User-Agent": "craftyard-dependency-ci-merge"})
+        response = connection.getresponse()
+        if response.status != 200:
+            raise RuntimeError(f"Merge returned HTTP {response.status}; inspect PR before retry")
+        return json.load(response)
+    finally:
+        connection.close()
 
 
 if __name__ == "__main__":
@@ -168,6 +192,9 @@ if __name__ == "__main__":
     if enabled != "true":
         print("Disabled")
     else:
+        # Remove the App token before starting any read-side subprocess.
+        writer_token = os.environ.pop("MERGE_TOKEN", "")
+        mode = os.environ["MERGE_MODE"]
         event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
         try:
             require(os.environ["GITHUB_EVENT_NAME"] == "workflow_run"
@@ -175,6 +202,11 @@ if __name__ == "__main__":
                     and os.environ["GITHUB_REF"] == "refs/heads/main", "unexpected event context")
             base = git("rev-parse", "HEAD").strip()
             require(base == os.environ["GITHUB_SHA"], "wrong trusted checkout")
-            print(decide(enabled, event["workflow_run"], base, get, verify_diff, put))
+            result = decide(enabled, event["workflow_run"], base, get, verify_diff,
+                            lambda path, head: put(path, head, writer_token), mode=mode)
+            if mode == "inspect":
+                with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+                    print(f"route={result}", file=output)
+            print(result)
         except Hold as exc:
             print(f"No merge: {exc}")

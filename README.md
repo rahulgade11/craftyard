@@ -28,7 +28,7 @@ separate 05:37 UTC pin report only writes an Actions job summary.
 
 | Where | What is maintained | Handling |
 | --- | --- | --- |
-| `.github/workflows/` | `actions/checkout` and `actions/upload-artifact`, pinned by full commit SHA | `github-actions` at `/`; keep SHA pins; see the CI-only merge scope below. |
+| `.github/workflows/` | `actions/checkout`, `actions/upload-artifact` and `actions/create-github-app-token`, pinned by full commit SHA | `github-actions` at `/`; keep SHA pins; see the CI-only merge scope below. |
 | `MODULE.bazel`, `MODULE.bazel.lock` | `rules_python` and resolved modules, registry and extension hashes | `bazel` at `/`; review as tooling. Validate manifest and lockfile together with `bazelisk fetch --lockfile_mode=error //...`, build and test. Never hand-edit a digest to silence an error. |
 | `packages/{kvdb,kvscale}/pyproject.toml` | Separate PEP 621 projects; both use the `setuptools>=61` build floor and Python `>=3.11` compatibility floor. Only kvscale has a runtime requirement today. No Python lockfiles. | One `pip` entry per project. Floors are not installed-version pins; don't raise them just because a newer compatible version exists. Build backend changes are manual-review PRs. |
 | `packages/kvscale/pyproject.toml` | Exact workspace `craftyard-kvdb` dependency | Ignore **only** this internal name in pip; never source a same-named release from public PyPI. Daily report compares with the local producer's declared version. |
@@ -86,6 +86,46 @@ runner or adopting a new shared skill; document new holds here with a reason.
    repository: inspect actual job/step metadata and denied, stale, closed and
    successful outcomes. Record tested base/head, attempt and resulting merge
    SHA. Do not infer hosted results from the local transport fixtures.
+
+### Credential boundary and sandbox setup
+
+The read-only inspector emits only `package` or `workflow`. Each writer uses
+a fresh runner, checks out the trusted event's `main` SHA and repeats the full
+policy, CI and revision checks. Candidate blobs are never checked out. Package
+merges use the ordinary contents-write `GITHUB_TOKEN` and have no App key.
+Workflow-file merges instead use a read-only `GITHUB_TOKEN` for inspection;
+only the single expected-head PUT receives the installation token. No fallback
+to a PAT or the package writer is permitted.
+
+Before **separately authorized** hosted testing, install a dedicated GitHub App
+on the single target repo with **Contents: write, Workflows: write** (and
+implicit Metadata: read); no administration or ruleset/branch bypass. Restrict
+the `dependabot-workflow-merge` Actions environment to trusted `main` only.
+Put `DEPENDABOT_MERGE_APP_ID` and `DEPENDABOT_MERGE_APP_PRIVATE_KEY` there as
+an environment variable and secret respectively, **not** in repository or
+organization secrets accessible to other workflows. Protect trusted workflows
+and default-branch changes. If these boundaries cannot be enforced, do not
+configure the credential. Missing credentials or mint failure leave workflow
+updates unmerged. The pinned `actions/create-github-app-token` v2.2.1 action
+(`29824e69f54612133e76f7eaac726eef6c875baf`) requests only the named repository
+and the two permissions; its default post step revokes the installation token.
+
+For a disposable sandbox, change the **trusted default branch** copies: set
+`REPO`, `WORKFLOW_ID` in `tools/ci/dependency_ci_merge.py`, and match the
+repository/CI workflow ID guard and App `owner`/`repositories` in
+`.github/workflows/dependency-ci-merge.yml`. Obtain the sandbox CI workflow ID
+from its Actions API for `.github/workflows/bazel.yml`; keep the bot ID and
+CI step/parent checks intact. Install a separate sandbox-only App and key,
+never reuse production credentials. Do not take these substitutions from a
+candidate or weaken the checks to replay Craftyard run IDs. Test first with
+activation off. In a later authorized hosted test, record positive, held and
+denied results under actual branch rules; local fixtures cannot establish
+credential availability, environment protection or hosted merge behavior.
+
+Only an otherwise eligible PR GET returning null mergeability and `unknown`
+state is polled: at most three reads, two seconds between reads, ten-second
+timeout per GET. Other states/errors are not retried. A denied or uncertain
+merge PUT is never retried by the helper; reconcile PR state before any new run.
 
 ## KV latency benchmark
 

@@ -58,7 +58,7 @@ class MergeTests(TestCase):
         with patch.object(m, "git", side_effect=["", HEAD, f":100644 100644 aa bb M\0{FILE}\0",
                                                  OLD, NEW]):
             return m.decide("true", self.event, BASE, kwargs.get("get", self.get),
-                            kwargs.get("diff", m.verify_diff), self.write)
+                            kwargs.get("diff", m.verify_diff), self.write, mode=kwargs.get("mode", "workflow"))
 
     def held(self):
         with self.assertRaises(m.Hold):
@@ -75,7 +75,7 @@ class MergeTests(TestCase):
     def test_disabled_performs_no_io(self):
         forbidden = Mock(side_effect=AssertionError)
         for setting in ["false", "", None, "True"]:
-            self.assertEqual(m.decide(setting, {}, BASE, forbidden, forbidden, forbidden), "Disabled")
+            self.assertEqual(m.decide(setting, {}, BASE, forbidden, forbidden, forbidden, mode="inspect"), "Disabled")
 
     def test_new_attempt_needs_new_jobs(self):
         self.event["run_attempt"] = self.latest["run_attempt"] = 2
@@ -167,13 +167,57 @@ class MergeTests(TestCase):
         self.assertFalse(m.action_update(OLD, NEW + "      # additional edit\n"))
         self.assertFalse(m.action_update(OLD, NEW.replace("upload-artifact", "checkout")))
 
+    def test_inspection_and_wrong_writer_never_merge(self):
+        self.assertEqual(self.decide(mode="inspect"), "workflow")
+        with self.assertRaises(m.Hold):
+            self.decide(mode="package")
+        with self.assertRaises(m.Hold):
+            self.decide(mode="workflow", diff=lambda *args: "package")
+        self.write.assert_not_called()
+        self.decide(mode="package", diff=lambda *args: "package")
+        self.write.assert_called_once_with("pulls/39/merge", HEAD)
+
+    @patch("dependency_ci_merge.time.sleep")
+    def test_null_mergeability_is_bounded(self, sleep):
+        unknown = dict(self.pr, mergeable=None, mergeable_state="unknown")
+        for answers, expect_hold, waits in [
+                ([unknown, self.pr], False, 1), ([unknown] * 3, True, 2),
+                ([dict(unknown, draft=True)], True, 0),
+                ([dict(self.pr, mergeable=False)], True, 0)]:
+            responses = iter(answers)
+            def read(path):
+                return next(responses) if path == "pulls/39" else self.get(path)
+            sleep.reset_mock()
+            if expect_hold:
+                with self.assertRaises(m.Hold):
+                    m.current_pr(read, self.event, BASE)
+            else:
+                self.assertEqual(m.current_pr(read, self.event, BASE), self.pr)
+            self.assertEqual([c.args for c in sleep.call_args_list], [(2,)] * waits)
+
+    def test_uncertain_write_not_retried(self):
+        self.write.side_effect = TimeoutError()
+        with self.assertRaises(TimeoutError):
+            self.decide()
+        self.write.assert_called_once()
+
     def test_rejected_request_not_retried_and_normal_api_contract(self):
         self.write.return_value = {"merged": False}
         with self.assertRaises(RuntimeError):
             self.decide()
         self.write.assert_called_once()
-        with patch.object(m.subprocess, "check_output", return_value=b'{"merged":true}') as command:
-            self.assertEqual(m.put("pulls/39/merge", HEAD), {"merged": True})
-        command.assert_called_once_with(["gh", "api", "--method", "PUT",
-                                         "repos/rahulgade11/craftyard/pulls/39/merge",
-                                         "-f", f"sha={HEAD}", "-f", "merge_method=merge"])
+        with patch.object(m, "HTTPSConnection") as transport:
+            with self.assertRaises(m.Hold):
+                m.put("pulls/39/merge", HEAD, "")
+            transport.assert_not_called()
+            conn = transport.return_value
+            conn.getresponse.return_value.status = 200
+            conn.getresponse.return_value.read.return_value = b'{"merged":true}'
+            self.assertEqual(m.put("pulls/39/merge", HEAD, "fixture"), {"merged": True})
+        transport.assert_called_once_with("api.github.com", timeout=20)
+        conn.request.assert_called_once()
+        method, path, body, headers = conn.request.call_args.args
+        self.assertEqual((method, path), ("PUT", "/repos/rahulgade11/craftyard/pulls/39/merge"))
+        self.assertEqual(m.json.loads(body), {"sha": HEAD, "merge_method": "merge"})
+        self.assertEqual(headers["Authorization"], "Bearer fixture")
+        conn.close.assert_called_once()
