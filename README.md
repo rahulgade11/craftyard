@@ -10,7 +10,7 @@ Craftyard is a Python monorepo for libraries, services, and developer tools. Pyt
 
 Install [Bazelisk](https://github.com/bazelbuild/bazelisk#installation) and make sure `bazelisk` is on your `PATH`. On macOS, use `brew install bazelisk` if you have Homebrew, or download the macOS binary for your architecture from the official releases. Bazelisk reads `.bazelversion`, and Bazel provisions Python 3.11 through the pinned `rules_python` release. Initial dependency fetching requires internet access.
 
-From the repository root, run:
+From the repository root, run (use Python 3.11+ for the CI helper tests):
 
 ```sh
 bazelisk fetch //...
@@ -18,6 +18,64 @@ bazelisk build //...
 bazelisk test //...
 python3 -m unittest discover -s tools/ci -v
 ```
+
+## Daily dependency checks
+
+Dependabot checks at **05:17 UTC every calendar day** (`17 5 * * *`).
+`interval: daily` alone would skip weekends. Major updates are not filtered.
+Dependabot owns its update branches and refreshes its existing PRs; the
+separate 05:37 UTC pin report only writes an Actions job summary.
+
+| Where | What is maintained | Handling |
+| --- | --- | --- |
+| `.github/workflows/` | `actions/checkout` and `actions/upload-artifact`, pinned by full commit SHA | `github-actions` at `/`; review workflow changes manually and keep SHA pins. |
+| `MODULE.bazel`, `MODULE.bazel.lock` | `rules_python` and resolved modules, registry and extension hashes | `bazel` at `/`; review as tooling. Validate manifest and lockfile together with `bazelisk fetch --lockfile_mode=error //...`, build and test. Never hand-edit a digest to silence an error. |
+| `packages/{kvdb,kvscale}/pyproject.toml` | Separate PEP 621 projects; both use the `setuptools>=61` build floor and Python `>=3.11` compatibility floor. Only kvscale has a runtime requirement today. No Python lockfiles. | One `pip` entry per project. Floors are not installed-version pins; don't raise them just because a newer compatible version exists. Build backend changes are manual-review PRs. |
+| `packages/kvscale/pyproject.toml` | Exact workspace `craftyard-kvdb` dependency | Ignore **only** this internal name in pip; never source a same-named release from public PyPI. Daily report compares with the local producer's declared version. |
+| `.bazelversion`, `MODULE.bazel` | Bazelisk's Bazel selection and the CPython minor line, not `bazel_dep` declarations | Daily report compares to Bazel's latest stable release and the Python release cycle list. `rules_python` selects the patch interpreter. Check compatibility before lifting a hold. |
+| `tools/review/premerge.py` | `@factory/cli-linux-x64` tarball URL **and SHA-512** | Daily report compares npm's `latest`. Review binary provenance and update URL and verified integrity together. Never enable the optional pilot just to test a version bump. |
+
+`ubuntu-24.04` is the hosted runner image policy; `gh`, Bazelisk and system
+tools come from the runner, not a separate versioned installer. Review skill
+snapshot/attribution revisions are human-approved policy, not installed
+package versions. Revisit these intentionally held choices when changing the
+runner or adopting a new shared skill; document new holds here with a reason.
+
+### Enrollment and hosted verification (maintainer)
+
+1. Enable Dependabot version updates and Actions on the default branch.
+   Under **Insights → Dependency graph → Dependabot**, inspect the latest
+   version-update job log for each ecosystem/directory, including “no update”
+   results, errors and PR limits. Use **Check for updates** to retry. Inspect
+   **Actions → Dependency pin report** for manual updates or lookup errors;
+   failed/quota-limited lookups are not evidence of currency.
+2. **Neither Python manifest is eligible for native auto-merge.** Bazel tests
+   workspace source; they do not resolve the changed runtime pin, attest the
+   installed distribution/version, or exercise the installed package. The
+   library-diff workflow reports matches for manual review only. It has no
+   writer, and `DEPENDABOT_ENROLLMENT` cannot turn enrollment on.
+3. Before rollout, disable any existing native enrollment on Dependabot PRs
+   and retire any previous writer. Removing a workflow does not revoke an
+   existing request. If those requests cannot be cleared, a maintainer must
+   disable native auto-merge at repository level and verify none remain.
+   PR CI rejects an event that reports existing bot enrollment; that check is
+   defense in depth, **not** a trusted merge rule.
+4. To restore automatic merging, first establish a trusted, non-skippable
+   required rule outside candidate control. For every new head it must verify
+   signed bot provenance, same-repo PR identity, the complete allowed diff
+   against the current base, and fresh passing checks. Require exact-pin
+   installation and a functional test of the installed consumer in an
+   isolated runner without write credentials. Bind the evidence to the
+   current base/head and lockfile (if present). A job name, PR-controlled
+   workflow, or `expectedHeadOid` on the initial request is not sufficient.
+   If branch rules cannot enforce this at merge time, keep enrollment absent.
+5. Record weekend and update-job links for each ecosystem/directory. Verify
+   in an authorized hosted repository that outdated pins produce one PR and
+   current pins none. Before restoring a writer, demonstrate that replacing
+   an enrolled head invalidates old provenance, scope and installation evidence
+   and that missing, skipped, cancelled, pending or failed evidence blocks
+   merging. Record both the blocked head and a qualifying merged head; local
+   fixtures do not demonstrate those hosted outcomes.
 
 ## KV latency benchmark
 

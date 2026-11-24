@@ -1,0 +1,25 @@
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "cron"
+      cronjob: "17 5 * * *"
+  - package-ecosystem: "bazel"
+    directory: "/"
+    schedule:
+      interval: "cron"
+      cronjob: "17 5 * * *"
+  - package-ecosystem: "pip"
+    directory: "/packages/kvdb"
+    schedule:
+      interval: "cron"
+      cronjob: "17 5 * * *"
+  - package-ecosystem: "pip"
+    directory: "/packages/kvscale"
+    schedule:
+      interval: "cron"
+      cronjob: "17 5 * * *"
+    ignore:
+      # Local workspace dependency: the daily report compares its source manifest.
+      - dependency-name: "craftyard-kvdb"

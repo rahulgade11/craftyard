@@ -19,10 +19,18 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+      - name: Refuse existing native enrollment on Dependabot PRs
+        env:
+          ENROLLED: ${{ github.event.pull_request.user.id == 49699333 && github.event.pull_request.auto_merge != null }}
+        run: |
+          if [ "$ENROLLED" = true ]; then
+            echo "Disable native auto-merge and trigger fresh CI before proceeding."
+            exit 1
+          fi
       - name: Test the CI helpers
         run: python3 -m unittest discover -s tools/ci -v
       - name: Fetch the pinned toolchains and dependencies
-        run: bazelisk --nosystem_rc --nohome_rc fetch //...
+        run: bazelisk --nosystem_rc --nohome_rc fetch --lockfile_mode=error //...
       - name: Verify the Linux sandbox is available
         run: python3 tools/ci/bazel_checks.py prepare-sandbox
       - name: Build the repo without network access (timed)
