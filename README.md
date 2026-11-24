@@ -10,7 +10,7 @@ Craftyard is a Python monorepo for libraries, services, and developer tools. Pyt
 
 Install [Bazelisk](https://github.com/bazelbuild/bazelisk#installation) and make sure `bazelisk` is on your `PATH`. On macOS, use `brew install bazelisk` if you have Homebrew, or download the macOS binary for your architecture from the official releases. Bazelisk reads `.bazelversion`, and Bazel provisions Python 3.11 through the pinned `rules_python` release. Initial dependency fetching requires internet access.
 
-From the repository root, run:
+From the repository root, run (use Python 3.11+ for the CI helper tests):
 
 ```sh
 bazelisk fetch //...
@@ -18,6 +18,68 @@ bazelisk build //...
 bazelisk test //...
 python3 -m unittest discover -s tools/ci -v
 ```
+
+## Daily dependency checks
+
+Dependabot checks at **05:17 UTC every calendar day** (`17 5 * * *`).
+`interval: daily` alone would skip weekends. Major updates are not filtered.
+Dependabot owns its update branches and refreshes its existing PRs; the
+separate 05:37 UTC pin report only writes an Actions job summary.
+
+| Where | What is maintained | Handling |
+| --- | --- | --- |
+| `.github/workflows/` | `actions/checkout` and `actions/upload-artifact`, pinned by full commit SHA | `github-actions` at `/`; review workflow changes manually and keep SHA pins. |
+| `MODULE.bazel`, `MODULE.bazel.lock` | `rules_python` and resolved modules, registry and extension hashes | `bazel` at `/`; review as tooling. Validate manifest and lockfile together with `bazelisk fetch --lockfile_mode=error //...`, build and test. Never hand-edit a digest to silence an error. |
+| `packages/{kvdb,kvscale}/pyproject.toml` | Separate PEP 621 projects; both use the `setuptools>=61` build floor and Python `>=3.11` compatibility floor. Only kvscale has a runtime requirement today. No Python lockfiles. | One `pip` entry per project. Floors are not installed-version pins; don't raise them just because a newer compatible version exists. Build backend changes are manual-review PRs. |
+| `packages/kvscale/pyproject.toml` | Exact workspace `craftyard-kvdb` dependency | Ignore **only** this internal name in pip; never source a same-named release from public PyPI. Daily report compares with the local producer's declared version. |
+| `.bazelversion`, `MODULE.bazel` | Bazelisk's Bazel selection and the CPython minor line, not `bazel_dep` declarations | Daily report compares to Bazel's latest stable release and the Python release cycle list. `rules_python` selects the patch interpreter. Check compatibility before lifting a hold. |
+| `tools/review/premerge.py` | `@factory/cli-linux-x64` tarball URL **and SHA-512** | Daily report compares npm's `latest`. Review binary provenance and update URL and verified integrity together. Never enable the optional pilot just to test a version bump. |
+
+`ubuntu-24.04` is the hosted runner image policy; `gh`, Bazelisk and system
+tools come from the runner, not a separate versioned installer. Review skill
+snapshot/attribution revisions are human-approved policy, not installed
+package versions. Revisit these intentionally held choices when changing the
+runner or adopting a new shared skill; document new holds here with a reason.
+
+### Enrollment and hosted verification (maintainer)
+
+1. Enable Dependabot version updates and Actions on the default branch.
+   Under **Insights → Dependency graph → Dependabot**, inspect the latest
+   version-update job log for each ecosystem/directory, including “no update”
+   results, errors and PR limits. Use **Check for updates** to retry. Inspect
+   **Actions → Dependency pin report** for manual updates or lookup errors;
+   failed/quota-limited lookups are not evidence of currency.
+2. Before setting `DEPENDABOT_ENROLLMENT=true`, enable native auto-merge and
+   merge commits. Require PRs and the up-to-date GitHub Actions `bazel` job on
+   `main` (strict branch protection), preserve required reviews/other checks,
+   prevent bypass by automation, and protect workflow/policy changes. Ensure
+   any additional required test gates fail closed rather than returning
+   skipped/neutral when their tests did not run. Leave enrollment **off** if
+   equivalent rules cannot be enforced. The enrollment token needs repository
+   contents write for the native mutation; it never checks out code or calls
+   an immediate merge/approve API. Do not grant a PAT or bypass to fix a denial.
+3. The inspector reads a completed PR CI attempt from the default branch.
+   It requires the current bot PR and signed bot-authored head, exact base and
+   head, normal same-repo pip branch, and a successful latest `bazel` job
+   including a successful Linux test step. It inspects immutable Git blobs as
+   data. Only stable, increasing, exact **external runtime library** pins in
+   the existing manifests qualify. Added dependencies, build tools, workspace
+   versions, new lockfile formats, file-mode changes and mixed updates require
+   manual review. No Python lockfile exists to allow today; introduce a
+   validated manifest/lock comparison before widening this policy.
+4. The separate writer requests native auto-merge with `expectedHeadOid`; an
+   intervening push invalidates that request. Branch rules still control the
+   merge. Each new revision needs fresh CI; CI rechecks scope if an existing
+   native enrollment survives an update. On a failed scope recheck, turn off
+   enrollment for that PR and review the new changes manually.
+5. Record job links for all four configurations and the weekend run. In an
+   authorized protected test repository, exercise a real external library pin
+   (this repo currently has none): confirm exactly one bot PR for an outdated
+   pin and none when current, retain a pending required review while inspecting
+   native enrollment, then satisfy it and record the merged SHA. Repeat with
+   failed/pending tests, a new head, and an unrelated PR; verify none merge or
+   enroll on stale results. Record checks, heads and native merge events.
+   Local fixtures cannot demonstrate any of these hosted outcomes.
 
 ## KV latency benchmark
 

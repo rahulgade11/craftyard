@@ -19,10 +19,21 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+          fetch-depth: 0
+      - name: Recheck scope if native enrollment survived a revision change
+        env:
+          ENROLLED_BOT: ${{ github.event.pull_request.user.id == 49699333 && github.event.pull_request.auto_merge != null }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if [ "$ENROLLED_BOT" = true ]; then
+            git show "$BASE:tools/ci/dependency_gate.py" > "$RUNNER_TEMP/dependency_gate.py"
+            python3 -I "$RUNNER_TEMP/dependency_gate.py" "$BASE" "$HEAD"
+          fi
       - name: Test the CI helpers
         run: python3 -m unittest discover -s tools/ci -v
       - name: Fetch the pinned toolchains and dependencies
-        run: bazelisk --nosystem_rc --nohome_rc fetch //...
+        run: bazelisk --nosystem_rc --nohome_rc fetch --lockfile_mode=error //...
       - name: Verify the Linux sandbox is available
         run: python3 tools/ci/bazel_checks.py prepare-sandbox
       - name: Build the repo without network access (timed)
