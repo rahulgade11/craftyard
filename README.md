@@ -114,8 +114,15 @@ For a disposable sandbox, change the **trusted default branch** copies: set
 `REPO`, `WORKFLOW_ID` in `tools/ci/dependency_ci_merge.py`, and match the
 repository/CI workflow ID guard and App `owner`/`repositories` in
 `.github/workflows/dependency-ci-merge.yml`. Obtain the sandbox CI workflow ID
-from its Actions API for `.github/workflows/bazel.yml`; keep the bot ID and
-CI step/parent checks intact. Install a separate sandbox-only App and key,
+from its Actions API for `.github/workflows/bazel.yml`. For an **offline mock
+rehearsal**, use a made-up owner/repository and numeric workflow ID instead.
+In the disposable copy of `tools/ci/test_dependency_ci_merge.py`, set
+`REPO["full_name"]` and `WORKFLOW_ID` to those same values. The fixture's PR
+lookup, workflow-run URL and expected merge URL use these independent test
+values; leave its sample run ID, PR number and SHAs alone. From the copy's
+root run `python3 -m unittest discover -s tools/ci -p test_dependency_ci_merge.py -v`.
+This needs no credentials or opt-in. Keep the bot ID, protected paths and
+CI step/parent checks intact. For hosted testing, install a separate sandbox-only App and key,
 never reuse production credentials. Do not take these substitutions from a
 candidate or weaken the checks to replay Craftyard run IDs. Test first with
 activation off. In a later authorized hosted test, record positive, held and

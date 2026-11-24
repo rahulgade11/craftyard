@@ -13,13 +13,14 @@ BRANCH = "dependabot/github_actions/actions/upload-artifact-7.0.2"
 FILE = ".github/workflows/build-duration-dashboard.yml"
 BOT = {"id": 49699333}
 REPO = {"full_name": "rahulgade11/craftyard"}
+WORKFLOW_ID = 425333360
 OLD = "      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02\n"
 NEW = "      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9\n"
 
 
 class MergeTests(TestCase):
     def setUp(self):
-        self.event = dict(id=45410430586, workflow_id=425333360, run_attempt=1, event="pull_request",
+        self.event = dict(id=45410430586, workflow_id=WORKFLOW_ID, run_attempt=1, event="pull_request",
                           status="completed", conclusion="success", actor=BOT, repository=REPO,
                           head_repository=REPO, head_branch=BRANCH, head_sha=HEAD,
                           path=".github/workflows/bazel.yml", pull_requests=[])
@@ -46,12 +47,13 @@ class MergeTests(TestCase):
         self.write = Mock(return_value={"merged": True})
 
     def get(self, path):
-        if path == "pulls?state=open&base=main&head=rahulgade11%3Adependabot%2Fgithub_actions%2Factions%2Fupload-artifact-7.0.2&per_page=2":
+        owner = REPO["full_name"].split("/")[0]
+        if path == f"pulls?state=open&base=main&head={owner}%3Adependabot%2Fgithub_actions%2Factions%2Fupload-artifact-7.0.2&per_page=2":
             return self.found
         return {"pulls/39": self.pr, "pulls/39/commits?per_page=100": self.commits,
                 "actions/runs/45410430586/attempts/1/jobs?per_page=100": self.jobs,
                 "git/ref/heads/main": {"object": {"sha": self.base}},
-                "actions/workflows/425333360/runs?event=pull_request&head_sha=" + HEAD +
+                f"actions/workflows/{WORKFLOW_ID}/runs?event=pull_request&head_sha=" + HEAD +
                 "&per_page=1": {"workflow_runs": [self.latest]}}[path]
 
     def decide(self, **kwargs):
@@ -217,7 +219,7 @@ class MergeTests(TestCase):
         transport.assert_called_once_with("api.github.com", timeout=20)
         conn.request.assert_called_once()
         method, path, body, headers = conn.request.call_args.args
-        self.assertEqual((method, path), ("PUT", "/repos/rahulgade11/craftyard/pulls/39/merge"))
+        self.assertEqual((method, path), ("PUT", f"/repos/{REPO['full_name']}/pulls/39/merge"))
         self.assertEqual(m.json.loads(body), {"sha": HEAD, "merge_method": "merge"})
         self.assertEqual(headers["Authorization"], "Bearer fixture")
         conn.close.assert_called_once()
