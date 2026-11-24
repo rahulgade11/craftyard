@@ -13,6 +13,15 @@ BAZEL = ("bazelisk", "--nosystem_rc", "--nohome_rc")
 OFFLINE = ("--nofetch", "--repository_disable_download")
 
 
+def verify_checkout(base, head):
+    # Read the commit object: rev-list can hide parents in a shallow checkout.
+    commit = subprocess.check_output(["git", "cat-file", "-p", "HEAD"])
+    header = commit.partition(b"\n\n")[0].splitlines()
+    parents = [line[7:].decode("ascii") for line in header if line.startswith(b"parent ")]
+    if parents != [base, head]:
+        raise ValueError("Checkout is not the PR event's exact test merge")
+
+
 def prepare_sandbox():
     install_base = subprocess.check_output(
         [*BAZEL, "info", "install_base"], text=True
@@ -102,9 +111,11 @@ def run_hermetic_tests(temp_root=None):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("prepare-sandbox", "build-offline", "test"))
+    parser.add_argument("command", choices=("verify-checkout", "prepare-sandbox", "build-offline", "test"))
     args = parser.parse_args()
-    if args.command == "prepare-sandbox":
+    if args.command == "verify-checkout":
+        verify_checkout(os.environ["BASE"], os.environ["HEAD"])
+    elif args.command == "prepare-sandbox":
         prepare_sandbox()
     elif args.command == "build-offline":
         build_without_network()

@@ -28,7 +28,7 @@ separate 05:37 UTC pin report only writes an Actions job summary.
 
 | Where | What is maintained | Handling |
 | --- | --- | --- |
-| `.github/workflows/` | `actions/checkout` and `actions/upload-artifact`, pinned by full commit SHA | `github-actions` at `/`; review workflow changes manually and keep SHA pins. |
+| `.github/workflows/` | `actions/checkout`, `actions/upload-artifact` and `actions/create-github-app-token`, pinned by full commit SHA | `github-actions` at `/`; keep SHA pins; see the CI-only merge scope below. |
 | `MODULE.bazel`, `MODULE.bazel.lock` | `rules_python` and resolved modules, registry and extension hashes | `bazel` at `/`; review as tooling. Validate manifest and lockfile together with `bazelisk fetch --lockfile_mode=error //...`, build and test. Never hand-edit a digest to silence an error. |
 | `packages/{kvdb,kvscale}/pyproject.toml` | Separate PEP 621 projects; both use the `setuptools>=61` build floor and Python `>=3.11` compatibility floor. Only kvscale has a runtime requirement today. No Python lockfiles. | One `pip` entry per project. Floors are not installed-version pins; don't raise them just because a newer compatible version exists. Build backend changes are manual-review PRs. |
 | `packages/kvscale/pyproject.toml` | Exact workspace `craftyard-kvdb` dependency | Ignore **only** this internal name in pip; never source a same-named release from public PyPI. Daily report compares with the local producer's declared version. |
@@ -41,7 +41,7 @@ snapshot/attribution revisions are human-approved policy, not installed
 package versions. Revisit these intentionally held choices when changing the
 runner or adopting a new shared skill; document new holds here with a reason.
 
-### Enrollment and hosted verification (maintainer)
+### CI-only merge and hosted verification (maintainer)
 
 1. Enable Dependabot version updates and Actions on the default branch.
    Under **Insights → Dependency graph → Dependabot**, inspect the latest
@@ -49,33 +49,90 @@ runner or adopting a new shared skill; document new holds here with a reason.
    results, errors and PR limits. Use **Check for updates** to retry. Inspect
    **Actions → Dependency pin report** for manual updates or lookup errors;
    failed/quota-limited lookups are not evidence of currency.
-2. **Neither Python manifest is eligible for native auto-merge.** Bazel tests
-   workspace source; they do not resolve the changed runtime pin, attest the
-   installed distribution/version, or exercise the installed package. The
-   library-diff workflow reports matches for manual review only. It has no
-   writer, and `DEPENDABOT_ENROLLMENT` cannot turn enrollment on.
-3. Before rollout, disable any existing native enrollment on Dependabot PRs
-   and retire any previous writer. Removing a workflow does not revoke an
-   existing request. If those requests cannot be cleared, a maintainer must
-   disable native auto-merge at repository level and verify none remain.
-   PR CI rejects an event that reports existing bot enrollment; that check is
-   defense in depth, **not** a trusted merge rule.
-4. To restore automatic merging, first establish a trusted, non-skippable
-   required rule outside candidate control. For every new head it must verify
-   signed bot provenance, same-repo PR identity, the complete allowed diff
-   against the current base, and fresh passing checks. Require exact-pin
-   installation and a functional test of the installed consumer in an
-   isolated runner without write credentials. Bind the evidence to the
-   current base/head and lockfile (if present). A job name, PR-controlled
-   workflow, or `expectedHeadOid` on the initial request is not sufficient.
-   If branch rules cannot enforce this at merge time, keep enrollment absent.
-5. Record weekend and update-job links for each ecosystem/directory. Verify
-   in an authorized hosted repository that outdated pins produce one PR and
-   current pins none. Before restoring a writer, demonstrate that replacing
-   an enrolled head invalidates old provenance, scope and installation evidence
-   and that missing, skipped, cancelled, pending or failed evidence blocks
-   merging. Record both the blocked head and a qualifying merged head; local
-   fixtures do not demonstrate those hosted outcomes.
+2. **Default: no automated merge.** Only the repository Actions variable
+   `DEPENDABOT_CI_MERGE=true` opts into one direct REST PR merge after trusted
+   CI. Unset it to stop future jobs; cancel in-flight merge jobs when disabling.
+   Do not enable native auto-merge or grant a PAT, admin override or bypass.
+   Clear any pre-existing native enrollments separately. The library-diff
+   report is advisory, not an approval or input to this decision.
+3. Eligible: verified Dependabot changes to existing full-SHA action pins in
+   the dashboard, dependency report, advisory library report and premerge
+   pilot workflows; and exact stable external runtime pin increases in the
+   two Python manifests. All other paths, including **the tested CI workflow,
+   its helpers, this merge workflow, Bazel tooling and locks**, are held.
+   This avoids accepting a candidate's changes to the system that tests it.
+   Bazel tests workspace source: a green run is not proof that an updated
+   action ran or an external package was installed.
+4. The trusted `main` workflow finds exactly one open same-repository PR for
+   the bot branch, even if the CI run's PR list is empty. It checks the bot
+   author and GitHub-verified signature of every commit in a linear chain
+   from current `main` (maximum 100). The latest attempt of workflow
+   `425333360` must have the exact successful job and steps, including a
+   checkout whose two parents match the recorded PR base and head. Missing
+   or skipped evidence, changed CI step names/IDs, behind-base branches and
+   ambiguous results are holds; rebase or rerun trusted CI as appropriate.
+   Older runs without the tested-revision step cannot authorize a merge.
+5. Immediately before the request the job rechecks PR identity, open/clean
+   state, base, head and latest CI attempt. GitHub's normal merge endpoint
+   enforces the supplied **head** SHA and actual server-side protections;
+   there is no discretionary review by this workflow. The REST call does
+   **not** atomically compare the base, CI state, PR target or repo variable.
+   If that race is unacceptable without stricter server-enforced rules,
+   leave the variable unset. API denial or an uncertain result is not a
+   reason to elevate permissions or blindly retry: inspect the PR, then
+   re-evaluate from a fresh run. No persistent enrollment survives a push.
+6. Record update jobs for all four configurations, including a weekend run.
+   Before operational use, verify with authorization in a protected test
+   repository: inspect actual job/step metadata and denied, stale, closed and
+   successful outcomes. Record tested base/head, attempt and resulting merge
+   SHA. Do not infer hosted results from the local transport fixtures.
+
+### Credential boundary and sandbox setup
+
+The read-only inspector emits only `package` or `workflow`. Each writer uses
+a fresh runner, checks out the trusted event's `main` SHA and repeats the full
+policy, CI and revision checks. Candidate blobs are never checked out. Package
+merges use the ordinary contents-write `GITHUB_TOKEN` and have no App key.
+Workflow-file merges instead use a read-only `GITHUB_TOKEN` for inspection;
+only the single expected-head PUT receives the installation token. No fallback
+to a PAT or the package writer is permitted.
+
+Before **separately authorized** hosted testing, install a dedicated GitHub App
+on the single target repo with **Contents: write, Workflows: write** (and
+implicit Metadata: read); no administration or ruleset/branch bypass. Restrict
+the `dependabot-workflow-merge` Actions environment to trusted `main` only.
+Put `DEPENDABOT_MERGE_APP_ID` and `DEPENDABOT_MERGE_APP_PRIVATE_KEY` there as
+an environment variable and secret respectively, **not** in repository or
+organization secrets accessible to other workflows. Protect trusted workflows
+and default-branch changes. If these boundaries cannot be enforced, do not
+configure the credential. Missing credentials or mint failure leave workflow
+updates unmerged. The pinned `actions/create-github-app-token` v2.2.1 action
+(`29824e69f54612133e76f7eaac726eef6c875baf`) requests only the named repository
+and the two permissions; its default post step revokes the installation token.
+
+For a disposable sandbox, change the **trusted default branch** copies: set
+`REPO`, `WORKFLOW_ID` in `tools/ci/dependency_ci_merge.py`, and match the
+repository/CI workflow ID guard and App `owner`/`repositories` in
+`.github/workflows/dependency-ci-merge.yml`. Obtain the sandbox CI workflow ID
+from its Actions API for `.github/workflows/bazel.yml`. For an **offline mock
+rehearsal**, use a made-up owner/repository and numeric workflow ID instead.
+In the disposable copy of `tools/ci/test_dependency_ci_merge.py`, set
+`REPO["full_name"]` and `WORKFLOW_ID` to those same values. The fixture's PR
+lookup, workflow-run URL and expected merge URL use these independent test
+values; leave its sample run ID, PR number and SHAs alone. From the copy's
+root run `python3 -m unittest discover -s tools/ci -p test_dependency_ci_merge.py -v`.
+This needs no credentials or opt-in. Keep the bot ID, protected paths and
+CI step/parent checks intact. For hosted testing, install a separate sandbox-only App and key,
+never reuse production credentials. Do not take these substitutions from a
+candidate or weaken the checks to replay Craftyard run IDs. Test first with
+activation off. In a later authorized hosted test, record positive, held and
+denied results under actual branch rules; local fixtures cannot establish
+credential availability, environment protection or hosted merge behavior.
+
+Only an otherwise eligible PR GET returning null mergeability and `unknown`
+state is polled: at most three reads, two seconds between reads, ten-second
+timeout per GET. Other states/errors are not retried. A denied or uncertain
+merge PUT is never retried by the helper; reconcile PR state before any new run.
 
 ## KV latency benchmark
 

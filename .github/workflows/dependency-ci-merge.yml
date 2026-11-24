@@ -1,0 +1,92 @@
+name: Merge verified Dependabot updates after CI
+on:
+  workflow_run:
+    workflows: ["Hermetic Bazel checks"]
+    types: [completed]
+permissions: {}
+jobs:
+  inspect:
+    if: >-
+      vars.DEPENDABOT_CI_MERGE == 'true' &&
+      github.repository == 'rahulgade11/craftyard' &&
+      github.ref == 'refs/heads/main' &&
+      github.event.workflow_run.workflow_id == 425333360 &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.actor.id == 49699333
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      pull-requests: read
+      contents: read
+    outputs:
+      route: ${{ steps.inspect.outputs.route }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify current evidence and classify the complete diff
+        id: inspect
+        env:
+          MERGE_MODE: inspect
+          GH_TOKEN: ${{ github.token }}
+          DEPENDABOT_CI_MERGE: ${{ vars.DEPENDABOT_CI_MERGE }}
+        run: python3 tools/ci/dependency_ci_merge.py
+
+  package:
+    needs: inspect
+    if: needs.inspect.outputs.route == 'package' && vars.DEPENDABOT_CI_MERGE == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      pull-requests: read
+      contents: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Reverify package update and request expected-head merge
+        env:
+          DEPENDABOT_CI_MERGE: ${{ vars.DEPENDABOT_CI_MERGE }}
+          MERGE_MODE: package
+          GH_TOKEN: ${{ github.token }}
+          MERGE_TOKEN: ${{ github.token }}
+        run: python3 tools/ci/dependency_ci_merge.py
+
+  workflow:
+    needs: inspect
+    if: needs.inspect.outputs.route == 'workflow' && vars.DEPENDABOT_CI_MERGE == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: dependabot-workflow-merge
+    permissions:
+      actions: read
+      pull-requests: read
+      contents: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Mint single-repository workflow writer
+        id: app
+        if: vars.DEPENDABOT_MERGE_APP_ID != ''
+        uses: actions/create-github-app-token@29824e69f54612133e76f7eaac726eef6c875baf # v2.2.1
+        with:
+          app-id: ${{ vars.DEPENDABOT_MERGE_APP_ID }}
+          private-key: ${{ secrets.DEPENDABOT_MERGE_APP_PRIVATE_KEY }}
+          owner: rahulgade11
+          repositories: craftyard
+          permission-contents: write
+          permission-workflows: write
+      - name: Reverify workflow update and request expected-head merge
+        env:
+          DEPENDABOT_CI_MERGE: ${{ vars.DEPENDABOT_CI_MERGE }}
+          MERGE_MODE: workflow
+          GH_TOKEN: ${{ github.token }}
+          MERGE_TOKEN: ${{ steps.app.outputs.token }}
+        run: python3 tools/ci/dependency_ci_merge.py
