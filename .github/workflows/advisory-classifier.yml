@@ -1,0 +1,35 @@
+name: Advisory event classification
+run-name: Classify PR ${{ fromJSON(github.event.workflow_run.display_title)[0] }}
+on:
+  workflow_run:
+    workflows: [Advisory PR snapshot signal]
+    types: [completed]
+permissions: {}
+concurrency:
+  group: advisory-classifier-${{ fromJSON(github.event.workflow_run.display_title)[0] }}
+  cancel-in-progress: false
+jobs:
+  classify:
+    name: Classify PR snapshot (not code review)
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    runs-on: ubuntu-24.04
+    outputs:
+      state: ${{ steps.classify.outputs.state }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - id: classify
+        run: python3 tools/ci/hosted_advisory.py
+        env:
+          GH_TOKEN: ${{ github.token }}
+  checkpoint:
+    needs: classify
+    name: checkpoint ${{ needs.classify.outputs.state }}
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo 'Classifier checkpoint only. No review performed.'
