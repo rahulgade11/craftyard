@@ -149,7 +149,7 @@ def summarize(rows: list[Observation], starts: date, ends: date, exact: bool = F
     )
     n = len(values)
     percentiles = tuple(values[(n * p + 99) // 100 - 1] for p in PERCENTILES) if n >= MIN_SAMPLES else ()
-    return n, sum(row.outcome != "success" for row in items), percentiles
+    return n, sum(row.outcome != "success" for row in items), percentiles, tuple(values) if n < MIN_SAMPLES else ()
 
 
 def percentile_text(value: float, previous: float | None) -> tuple[str, str]:
@@ -172,25 +172,29 @@ def period_rows(rows: list[Observation], today: date, period: str, count: int, e
     """Yield each complete period with its counts and percentile comparisons."""
     dates = boundaries(today, period, count + 2)
     stats = [summarize(rows, starts, ends, exact) for ends, starts in zip(dates, dates[1:])]
-    for i, (success, other, values) in enumerate(stats[:-1]):
+    for i, (success, other, values, sparse) in enumerate(stats[:-1]):
         previous = stats[i + 1][2] or (None,) * len(PERCENTILES)
         start, end = dates[i + 1], dates[i] - timedelta(days=1)
         label = str(start) if start == end else f"{start} to {end}"
-        yield label, success, other, tuple(zip(values, previous))
+        yield label, success, other, tuple(zip(values, previous)), sparse
 
 
-def sparse_status(success: int) -> str:
+def sparse_status(samples: tuple[float, ...]) -> str:
     """Describe an empty or under-sampled period without inventing values."""
-    return "No measured builds" if not success else f"Insufficient data ({success}/{MIN_SAMPLES})"
+    if not samples:
+        return "No measured builds"
+    count = len(samples)
+    durations = ", ".join(f"{value:.2f} s" for value in samples)
+    return f"{count} {'build' if count == 1 else 'builds'} · {durations} (too few for percentiles)"
 
 
 def period_table(rows: list[Observation], today: date, period: str, count: int, exact: bool) -> str:
     """Render recent complete periods for the HTML dashboard."""
     lines = []
-    for label, success, other, values in period_rows(rows, today, period, count, exact):
+    for label, success, other, values, sparse in period_rows(rows, today, period, count, exact):
         cells = "".join(f"<td>{chart_cell(a, b)}</td>" for a, b in values)
         if not cells:
-            cells = f'<td colspan="3">{sparse_status(success)}</td>'
+            cells = f'<td colspan="3">{sparse_status(sparse)}</td>'
         lines.append(f'<tr><th scope="row">{label}</th><td>{success}</td><td>{other}</td>{cells}</tr>')
     columns = "<th>UTC dates</th><th>Success samples</th><th>Other outcomes</th><th>p90</th><th>p95</th><th>p99</th>"
     return f'<div class="table"><table><caption>{period} comparisons</caption><thead><tr>{columns}</tr></thead><tbody>{"".join(lines)}</tbody></table></div>'
@@ -265,10 +269,10 @@ def render_summary(rows: list[Observation], now: datetime, repo: str) -> str:
                 "| UTC dates | Success samples | Other outcomes | p90 | p95 | p99 |",
                 "| --- | ---: | ---: | --- | --- | --- |",
             ])
-            for label, success, other, values in period_rows(rows, now.date(), period, count, exact):
+            for label, success, other, values, sparse in period_rows(rows, now.date(), period, count, exact):
                 cells = [f"{duration} ({delta})" for duration, delta in (percentile_text(a, b) for a, b in values)]
                 if not cells:
-                    cells = [sparse_status(success), "Not available", "Not available"]
+                    cells = [sparse_status(sparse), "Not available", "Not available"]
                 lines.append("| " + " | ".join([label, str(success), str(other), *cells]) + " |")
             lines.append("")
     lines.extend([

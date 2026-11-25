@@ -36,11 +36,11 @@ class DashboardStatisticsTest(unittest.TestCase):
         rows = [observation("2024-02-29", i, invocation=i / 2) for i in range(1, 101)]
         rows += [observation("2024-02-29", 1000, "failure"), observation("2024-03-01", 999)]
         starts, ends = date(2024, 2, 1), date(2024, 3, 1)
-        self.assertEqual(summarize(rows, starts, ends), (100, 1, (90, 95, 99)))
-        self.assertEqual(summarize(rows, starts, ends, exact=True), (100, 1, (45, 47.5, 49.5)))
-        self.assertEqual(summarize(rows[:4] + rows[-2:], starts, ends), (4, 1, ()))
-        self.assertEqual(summarize(rows[-2:], starts, ends), (0, 1, ()))
-        self.assertEqual(summarize([], starts, ends), (0, 0, ()))
+        self.assertEqual(summarize(rows, starts, ends), (100, 1, (90, 95, 99), ()))
+        self.assertEqual(summarize(rows, starts, ends, exact=True), (100, 1, (45, 47.5, 49.5), ()))
+        self.assertEqual(summarize(rows[:4] + rows[-2:], starts, ends), (4, 1, (), (1, 2, 3, 4)))
+        self.assertEqual(summarize(rows[-2:], starts, ends), (0, 1, (), ()))
+        self.assertEqual(summarize([], starts, ends), (0, 0, (), ()))
 
     def test_deltas_and_undefined_percentages(self):
         """Keep seconds deltas at zero baseline and omit undefined percent changes."""
@@ -64,7 +64,7 @@ class DashboardStatisticsTest(unittest.TestCase):
             self.assertIn("+2.00 s, +25.0%", html)
             self.assertIn("+8.00 s</small>", html)
             self.assertIn("No measured builds", html)
-            self.assertIn("Insufficient data (1/5)", html)
+            self.assertIn("1 build · 11.00 s", html)
             self.assertIn("&lt;text&gt;", html)
             self.assertIn("ubuntu &amp; linux", html)
             self.assertIn("/actions/runs/99/attempts/1", html)
@@ -101,9 +101,13 @@ class DashboardStatisticsTest(unittest.TestCase):
         empty = render_summary([], when, "owner/repo")
         self.assertIn("No completed build attempts", empty)
         self.assertIn("| 2024-03-03 | 0 | 0 | No measured builds |", empty)
-        sparse = render_summary([observation("2024-03-03", 12)], when, "owner/repo")
-        self.assertIn("| 2024-03-03 | 1 | 0 | Insufficient data (1/5) |", sparse)
-        self.assertNotIn("12.00 s (", sparse)
+        rows = [observation("2024-03-03", 15, invocation=13.322762),
+                observation("2024-03-03", 8), observation("2024-03-03", 9),
+                observation("2024-03-03", 11), observation("2024-03-03", 99, "failure")]
+        sparse = render_summary(rows, when, "owner/repo")
+        self.assertIn("| 2024-03-03 | 1 | 1 | 1 build · 13.32 s", sparse)
+        self.assertIn("| 2024-03-03 | 4 | 1 | 4 builds · 8.00 s, 9.00 s, 11.00 s, 15.00 s", sparse)
+        self.assertNotIn("13.32 s (No prior percentile)", sparse)
 
 
 class DashboardCliTest(unittest.TestCase):
