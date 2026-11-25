@@ -1,7 +1,7 @@
 """Drive real Codex through a closed, deterministic loopback Responses fixture."""
 
 import argparse
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler
 import json
 import math
 from pathlib import Path
@@ -10,10 +10,11 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 
 from fixtures import COLOR, FILES, LARGE, QUESTION, REFERENCE, ROW, SMALL, SPEC, TARGET, test_source
+from fixture_server import FixtureServer
+from verifier import verify_generated
 
 HERE = Path(__file__).resolve().parent
 FIXTURE_TREE = "4c911b19f85f7ad61a8220a465f46486fb1f2a89"
@@ -100,10 +101,16 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         primary = self.server.primary
         try:
-            n = int(self.headers["Content-Length"])
+            lengths = self.headers.get_all("Content-Length", [])
+            if len(lengths) != 1 or "Transfer-Encoding" in self.headers:
+                raise ValueError("expected one bounded content length")
+            n = int(lengths[0])
             if self.path != "/v1/responses" or not 0 < n < 2_000_000:
                 raise ValueError("unexpected request")
-            item = primary.reply(json.loads(self.rfile.read(n)))
+            raw = self.rfile.read(n)
+            if len(raw) != n:
+                raise ValueError("incomplete fixture request")
+            item = self.server.dispatch(json.loads(raw))
             primary.output_bytes += len(compact(item).encode())
             events = [("response.output_item.done", {"item": item}),
                       ("response.completed", {"response": {"id": f"resp_{primary.round}",
@@ -111,7 +118,7 @@ class Handler(BaseHTTPRequestHandler):
             body = "".join(f"data: {compact(dict(type=k, **v))}\n\n" for k, v in events).encode()
         except Exception as exc:
             primary.error = f"{type(exc).__name__}: {exc}"
-            self.send_error(400)
+            self.close_connection = True
             return
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
@@ -124,7 +131,7 @@ def run(case, enabled, threshold):
     binary = shutil.which("codex")
     if not binary or sys.platform != "darwin" or Path("/etc/codex").exists():
         raise RuntimeError("requires installed Codex and isolated macOS sandbox; no fallback")
-    with tempfile.TemporaryDirectory(dir="/tmp") as temp, HTTPServer(("127.0.0.1", 0), Handler) as server:
+    with tempfile.TemporaryDirectory(dir="/tmp") as temp, FixtureServer(Handler) as server:
         base = Path(temp).resolve()
         root, home, scripts = [base / s for s in ("fixture", "home", "scripts")]
         for path in (root, home, scripts):
@@ -208,22 +215,20 @@ required = true
                                  check=True, capture_output=True, text=True).stdout.strip()
         if version != "codex-cli 0.169.1":
             raise RuntimeError(f"untested client {version}; refusing to start session")
-        primary = server.primary = ScriptedPrimary(case, enabled, threshold)
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
-        try:
+        primary = ScriptedPrimary(case, enabled, threshold)
+        with server.running(primary):
             start = time.perf_counter()
             p = subprocess.run([*sandbox, *cmd], cwd=root, stdin=subprocess.DEVNULL,
-                               env=env, capture_output=True, text=True, timeout=35)
+                               env=env, capture_output=True, text=True, timeout=server.session_seconds)
             elapsed = time.perf_counter() - start
-        finally:
-            server.shutdown()
-            thread.join()
         if primary.error or p.returncode or not primary.final:
             raise RuntimeError(f"exit={p.returncode} round={primary.round} {primary.error}\n{p.stderr[-4000:]}")
         assert (base / "last").read_text().strip() == primary.final
         if case in WRITER_FAILURES:
-            assert git("status", "--porcelain", "--untracked-files=all").stdout == before
+            status = subprocess.run([*sandbox, "/usr/bin/git", "status", "--porcelain",
+                                     "--untracked-files=all"], cwd=root, env=env, text=True,
+                                    capture_output=True, check=True, timeout=5)
+            assert status.stdout == before
             assert not (base / TARGET).exists()
             if case == "collision":
                 assert (root / TARGET).read_text() == "existing work\n"
@@ -232,13 +237,7 @@ required = true
             case in ("verify", "generate", "timeout", "collision") or
             (primary.broad and case in ("native", "file", "shell"))))
         if case == "generate":
-            result = (root / TARGET).read_text()
-            assert result == test_source(COLOR)
-            diff = git("diff", "--no-index", "--", "/dev/null", TARGET, check=False)
-            assert diff.returncode == 1 and f"+++ b/{TARGET}" in diff.stdout
-            print(diff.stdout, file=sys.stderr)
-            subprocess.run([python, "-Es", "-m", "unittest", "-v", TARGET], cwd=root,
-                           env=env, check=True)
+            print(verify_generated(root), file=sys.stderr)
         estimates = [math.ceil(n / 4) for n in (primary.input_bytes, primary.output_bytes,
                      sum(x[0] for x in calls), sum(x[1] for x in calls))]
         return dict(case=case, enabled=enabled, fixture_tree=tree,

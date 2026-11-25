@@ -6,7 +6,8 @@ source. The primary is a scripted loopback Responses fixture, the worker is a de
 Python subprocess, and the **client is the installed, unmodified `codex exec`**. No LLM runs.
 
 From the repository root on macOS with Codex CLI 0.169.1, `/usr/bin/python3` (3.9+),
-Git and `/usr/bin/sandbox-exec`:
+Git, `/usr/bin/sandbox-exec` and the existing macOS Command Line Tools
+at `/Library/Developer/CommandLineTools` (for the confined verifier):
 
 ```sh
 python3 tools/io_pilot/benchmark.py native             # default: no hook
@@ -14,7 +15,8 @@ python3 tools/io_pilot/benchmark.py native --route     # one disposable opt-in
 python3 tools/io_pilot/benchmark.py shell --route --threshold 360
 python3 tools/io_pilot/benchmark.py verify --route     # check cited line directly
 python3 tools/io_pilot/benchmark.py all                # explicit paired comparison
-bazelisk test //tools/io_pilot:pilot_test
+python3 tools/io_pilot/harness_test.py --client        # inspect both actual verifier launches
+bazelisk test //tools/io_pilot:all
 ```
 
 Every sample starts a new process with its own `HOME`, `CODEX_HOME`, empty Git repository
@@ -28,6 +30,12 @@ that outer sandbox. The driver does not offer an unsandboxed fallback. The versi
 and scripted operations are deliberate. Do not use the temporary config with a real
 provider or untrusted prompts. The hook trust override is for this disposable client
 and the copied, reviewed local hook, not for a user's normal session.
+
+The loopback listener accepts one request at a time, with a body under 2 MB and
+one three-second deadline spanning headers, body and response. Receiving more bytes
+does not reset it. The watchdog interrupts the active socket; dispatch checks the
+deadline again. The session has a 35-second budget, and teardown interrupts any
+remaining read and joins for at most one second. Failure is not retried.
 
 ## What routes
 
@@ -55,7 +63,12 @@ client output. It fails if filler or a false delegation reaches the caller.
   `test_palette.py` path. The worker gets only the reference; the hook checks the
   returned template, stages privately, then hard-links exclusively. No replace or
   truncation, including on collision. The primary gets a receipt, not the file.
-  The driver independently shows `git diff --no-index` and runs the generated unittest.
+  The driver snapshots only the byte-verified reference and generated test into
+  a fresh directory outside the client's workspace. It shows `git diff --no-index`
+  and runs the actual unittest there, each under its own outer macOS sandbox.
+  The unittest gets read access to the snapshot and system runtime, no network,
+  no filesystem writes, no fork, and five seconds. Neither path runs Python from
+  the client-writable directory on the host; there is no unconfined fallback.
 - The flat input allowlist is checked **before opening**. No `.env`, private key, path
   traversal, symlink, hard-linked file or device is an eligible input. Input content
   must match the synthetic fixture and fit in 16 KiB. The adapter runs once with an
@@ -75,11 +88,11 @@ tool round trips, excluding fixture setup, diff inspection and post-run tests.
 
 | Same task/input | Hook off | Hook on | Observed result |
 |---|---|---|---|
-| Native broad read | 23372/74; 0/0; .167 | 21409/74; 1910/10; .282 | violet; cited line 360 |
-| Registered file tool | 23269/69; 0/0; .141 | 21404/69; 1910/10; .275 | same answer |
-| Shell `cat` | 23288/65; 0/0; .173 | 21400/65; 1910/10; .270 | same answer |
-| One-line read | 21384/69; 0/0; .190 | 21403/69; 0/0; .231 | violet, no delegation |
-| New unittest | 32279/156; 0/0; .141 | 21451/99; 30/38; .274 | identical diff, both tests pass |
+| Native broad read | 23372/74; 0/0; .155 | 21409/74; 1910/10; .312 | violet; cited line 360 |
+| Registered file tool | 23269/69; 0/0; .139 | 21404/69; 1910/10; .274 | same answer |
+| Shell `cat` | 23288/65; 0/0; .169 | 21400/65; 1910/10; .276 | same answer |
+| One-line read | 21384/69; 0/0; .145 | 21403/69; 0/0; .228 | violet, no delegation |
+| New unittest | 32279/156; 0/0; .143 | 21451/99; 30/38; .277 | identical diff, both tests pass |
 
 **Do not roll out.** In the native example, about 1,963 primary input units are avoided
 but the worker consumes about 1,920 input+output units. All five opt-in examples take
