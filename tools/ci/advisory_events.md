@@ -32,7 +32,9 @@ Classification proposes a transition privately to downstream jobs. Only a
 successful checkpoint job commits its pinned state and decision; a cancelled
 checkpoint is not a request. The report job requires that commit. If reporting
 is cancelled afterward, the named checkpoint still identifies the decision and
-the next duplicate observation skips. No assessment is actually dispatched.
+the next duplicate observation skips. By default no assessment is dispatched.
+The separate [OpenAI advisory integration](openai_advisory.md) can consume
+committed requests only when explicitly enabled by an owner.
 
 `Classify PR snapshot (not code review)` reports decisions for the printed
 pins only. Its success is **not** a PR-head check, an assessment, an approval,
