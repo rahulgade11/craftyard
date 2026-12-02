@@ -1,0 +1,38 @@
+load("@rules_python//python:defs.bzl", "py_binary", "py_library", "py_test")
+
+py_library(
+    name = "readiness_lib",
+    srcs = [
+        "readiness.py",
+        "readiness_instructions.py",
+        "readiness_io.py",
+    ],
+    imports = ["."],
+)
+
+py_binary(
+    name = "readiness",
+    srcs = ["readiness.py"],
+    deps = [":readiness_lib"],
+)
+
+py_test(
+    name = "readiness_test",
+    size = "small",
+    srcs = ["test_readiness.py"],
+    main = "test_readiness.py",
+    deps = [":readiness_lib"],
+)
+
+py_test(
+    name = "readiness_entrypoint_test",
+    size = "small",
+    srcs = [
+        "test_readiness.py",
+        "test_readiness_entrypoint.py",
+    ],
+    main = "test_readiness_entrypoint.py",
+    data = [":readiness"],
+    env = {"CRAFTYARD_READINESS_BINARY": "$(rootpath :readiness)"},
+    deps = [":readiness_lib"],
+)

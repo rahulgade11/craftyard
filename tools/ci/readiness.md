@@ -6,6 +6,17 @@ From the checkout root or any nested directory:
 python3 /path/to/craftyard/tools/ci/readiness.py
 ```
 
+With dependencies already prepared, the declared workspace-toolchain entry is:
+
+```sh
+bazelisk --batch --nosystem_rc --nohome_rc run \
+  --lockfile_mode=error --nofetch --repository_disable_download --jobs=4 //tools/ci:readiness
+```
+
+Bazel may create normal build outputs; the read-only boundary is the diagnostic
+it launches. See the root [README](../../README.md#local-readiness) for declared
+test commands and separate online preparation/clean Linux verification.
+
 The command takes no arguments and always emits one JSON object. It does not
 prompt, claim work, install, fetch, access the network, check live authentication,
 execute Bazelisk/Bazel, prepare sandboxes or change configuration. The direct

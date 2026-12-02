@@ -46,6 +46,31 @@ report** if publication was interrupted. Rerun the review after a substantive
 push; never reuse a stale report. If the PR was opened outside an agent
 session, invoke this step manually. Leave the optional Actions pilot off.
 
-## First project
+## Current project workflow
 
-Review the [database spec](docs/specs/in-memory-kv.md) before creating implementation tickets. For the Factory trial, run the core ticket first, then transactions after core merges, using a fresh Droid session for each ticket. Use another fresh session for integrated validation.
+Read the relevant specification under `docs/specs/` and the existing dependency
+plan before selecting work. For KV changes, use the
+[database spec](docs/specs/in-memory-kv.md). Implement one eligible issue in an
+isolated branch, with prerequisites satisfied and ownership verified. Use the
+shared project-workflow/factory-run procedures; without an exclusive runner,
+operate as a supervised single writer and verify the run-ID claim before editing.
+This guidance does not introduce an unattended scheduler.
+
+Use [local readiness](README.md#local-readiness) before claiming work on a fresh
+worker. It diagnoses prerequisites only, never claims an issue, runs builds,
+authenticates or grants publication authority. Load and follow the applicable
+installed shared skills and required companions, honoring explicit repository
+pins over floating references. Missing instructions or trusted revision objects
+block the dependent workflow; byte integrity is availability, not execution.
+Keep setup, especially online fetching and privileged sandbox preparation,
+separate from the read-only diagnostic.
+
+Run required local gates on the exact commit before every push or CI-triggering
+publication, including drafts. After verifying a published PR's base/head, run
+independent code review (shared pr-review plus the pinned routing skill above),
+E2E and spec-derived black-box checks on the same revisions. Reconcile all three
+completed reports and actual CI before readiness or merge; refresh evidence after
+substantive changes. Missing, pending, stale or skipped checks are not passes.
+Unsupported local Linux checks remain pending real Linux execution. Respect
+required human/owner review and existing publication permissions; neither
+readiness nor a routing recommendation grants approval or merge authority.
