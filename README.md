@@ -19,6 +19,146 @@ bazelisk test //...
 python3 -m unittest discover -s tools/ci -v
 ```
 
+## Local readiness
+
+Readiness is a **read-only local prerequisite diagnostic**, not permission to
+claim work, build/test proof, verified credentials, review or Linux isolation.
+It needs Git, Bazelisk on `PATH`, Python 3.11+, readable checkout metadata and
+installed shared workflow instructions. Install/setup these separately; the
+diagnostic never installs, fetches, authenticates, runs Bazelisk or prepares a
+sandbox. The direct command also disables bytecode writes.
+
+From the root or a nested directory, run the absolute script path:
+
+```sh
+# Set this once from the checkout root; keep it for nested invocations.
+CRAFTYARD_ROOT="$(git rev-parse --show-toplevel)"
+python3 "$CRAFTYARD_ROOT/tools/ci/readiness.py"
+cd "$CRAFTYARD_ROOT/packages/kvdb"
+python3 "$CRAFTYARD_ROOT/tools/ci/readiness.py"
+```
+
+After the explicit dependency preparation below, the Bazel entry point uses
+the workspace Python toolchain. Run this same command from the root or a nested
+directory:
+
+```sh
+bazelisk --batch --nosystem_rc --nohome_rc run \
+  --lockfile_mode=error --nofetch --repository_disable_download --jobs=4 //tools/ci:readiness
+```
+
+Bazel supplies `BUILD_WORKING_DIRECTORY`, so the diagnostic inspects the
+caller's checkout, not its runfiles directory. Bazel itself may write build
+outputs; that infrastructure is outside the read-only diagnostic boundary.
+For workers with restricted default cache paths, add
+`--output_user_root=/absolute/writable/bazel-root` before `run` (or `build`/`test`)
+and `--repository_cache=/absolute/prepared/repository-cache` after it.
+These flags do not change diagnostic configuration.
+
+The no-argument command emits one JSON object on stdout. Bazel progress goes to
+stderr. Schema version `1` contains:
+
+| Field | Meaning |
+| --- | --- |
+| `schema_version`, `scope` | `1`, `local_prerequisites` |
+| `ready`, `exit_code` | All local prerequisites available; corresponding process exit |
+| `repository` | Resolved `root`, committed `head`, `identity_rule`, or `null` on discovery failure |
+| `checks` | Stable `id`, `status` (`pass`/`blocked`/`info`), safe `reason`, blocker `remediation`, check-specific `details` |
+| `evidence` | `build`, `tests`, `publication_authority`, `linux_isolation` always `not_assessed` |
+
+Exit `0` means local prerequisites ready. Exit `1` means a blocked prerequisite,
+such as missing Bazelisk, old Python, malformed metadata or wrong skill bytes.
+Exit `2` means invalid arguments or unavailable/wrong invocation checkout, Git
+or HEAD. Blockers include remediation and do not emit raw tool errors. An older
+system `python3` may report exit `1` even when Bazel's managed Python is suitable.
+Use a separately available Python 3.11+ for the direct command; do not treat its
+version as the declared toolchain version.
+
+Identity requires committed `MODULE.bazel` to declare `module(name = "craftyard")`
+and committed `docs/specs/in-memory-kv.md` to start with
+`# Namespaced in-memory key-value database`. This minimal project marker supports
+renamed forks and Git worktrees (`.git` files), not deliberate impersonation.
+Discovery uses invocation cwd, never the script directory or remote URL.
+
+Instruction checks cover root `AGENTS.md`, `~/.factory/AGENTS.md` and
+`~/.local/share/agent-skills/session-instructions.md`. Selected shared workflow
+skills need an installed manifest, entry points and required Markdown companions
+under `~/.factory/skills`, plus trusted local Git objects in
+`~/shared-agent-skills` (or the checkout's sibling if the home checkout is absent).
+Explicit repository revision links override floating/global references; otherwise
+the actual installed manifest revision is checked. Manifest declarations alone
+are not proof: installed bytes and companion hashes must match the required
+local Git objects. Missing objects block readiness, with no fetch or substitute.
+Availability/integrity never means a workflow or review ran.
+
+Only presence of nonempty `GH_TOKEN`/`GITHUB_TOKEN` is inspected, never values.
+Present signals remain `authority: unverified`; absent signals do not prove that
+keychain or other uninspected stores are empty (`other_stores: unknown`).
+GitHub credentials are for later publication, not diagnostic readiness.
+No model-provider credential is a portable prerequisite. Git lookups are local,
+bounded to two seconds each and return fixed safe failures.
+
+Run the declared, offline fixture tests from the root:
+
+```sh
+bazelisk --batch --nosystem_rc --nohome_rc test \
+  --lockfile_mode=error --nofetch --repository_disable_download \
+  --jobs=4 --cache_test_results=no //tools/ci:readiness_test //tools/ci:readiness_entrypoint_test
+python3 -B -m unittest discover -s tools/ci -p 'test_readiness*.py' -v
+```
+
+These targets use workspace Python, declared sources and the declared runnable.
+They create disposable Git repositories, home directories, instruction manifests
+and skill objects using the system Git prerequisite. They need no developer-home
+data, live credentials or network. See [the full JSON/provenance contract](tools/ci/readiness.md).
+
+### Clean Linux worker verification
+
+Use a fresh Ubuntu 24.04 VM/worker. Keep setup separate from the diagnostic and
+record the checkout's `git rev-parse HEAD`, commands, exits and platform.
+
+1. **Explicit online/operator preparation:** provision Git, Bazelisk, Python
+   3.11+ and Linux namespace support under the worker's setup policy, then clone
+   the intended Craftyard revision. Install the shared workflow instructions
+   following the [shared skills README](https://github.com/rahulgade11/shared-agent-skills#readme).
+   Retain the trusted local checkout/required revision objects, installed manifest,
+   entry points, companions, Factory `AGENTS.md` and session instructions described
+   above. Honor repository-pinned validation and routing revisions in `AGENTS.md`;
+   do not substitute a newer pin. No provider credentials are needed for readiness.
+2. **Still preparation, potentially online and privileged:** from the checkout
+   root, populate Bazel/toolchain caches and prepare the existing Linux sandbox:
+
+   ```sh
+   bazelisk --nosystem_rc --nohome_rc fetch --lockfile_mode=error //...
+   python3 tools/ci/bazel_checks.py prepare-sandbox
+   ```
+
+   Bazelisk may download the selected Bazel release. `prepare-sandbox` may use
+   `sudo`, install `attr` and configure the sandbox's AppArmor permission. Run it
+   only on an authorized disposable worker, never as part of readiness. Missing
+   inputs or unsupported namespaces are setup blockers, not passing evidence.
+3. **Diagnostic/offline verification, after preparation:** run the root/nested
+   direct and Bazel readiness commands above, then these existing Linux gates
+   from the root:
+
+   ```sh
+   python3 -B -m unittest discover -s tools/ci -v
+   python3 tools/ci/bazel_checks.py build-offline
+   python3 tools/ci/bazel_checks.py test
+   ```
+
+   `build-offline` launches the build in a fresh network namespace with Bazel
+   downloads disabled. `test` requires the Linux sandbox with further fetching
+   disabled and exercises host-file/network probes. These helpers can use `sudo`
+   and create normal build/test outputs; they are verification, not diagnostics.
+   Running only `--nofetch --repository_disable_download` on another platform
+   prevents Bazel downloads, not arbitrary host/network access.
+
+Local macOS results cannot establish Linux namespace/isolation behavior. Record
+Linux-only skips as skips and a fresh Linux run as pending until actually run.
+This uses existing CI checks without changing them or completing the stronger
+[hermetic-runner work](https://github.com/rahulgade11/craftyard/issues/11).
+
 ## Daily dependency checks
 
 Dependabot checks at **05:17 UTC every calendar day** (`17 5 * * *`).
@@ -246,8 +386,12 @@ Bazel is the repository's standard build and test entry point. Declare source fi
 
 The [Linux CI workflow](.github/workflows/bazel.yml) fetches toolchains and dependencies first and verifies that Bazel's Linux sandbox can start. It then builds the entire repository inside a fresh network namespace with further Bazel fetching disabled. Unit tests also run in the Linux sandbox. The `kvdb` smoke test checks the managed Python series, the absence of an undeclared repository file from test inputs, a blocked host path, and isolation from the host network namespace. Linux CI is the enforcement environment because local sandbox capabilities differ by platform.
 
-Run local build and test checks on the commit before marking a PR ready or pushing updates to a ready PR. CI skips draft PRs and cancels superseded runs for the same PR.
+Run required local build, test and documentation checks on the exact commit
+before every push, opening a PR (including drafts), marking it ready or dispatching
+a workflow that triggers CI. CI skips draft PRs and cancels superseded runs for
+the same PR. A skipped draft run is not Linux validation.
 
-To reproduce the Linux CI checks locally, use an Ubuntu 24.04 VM with Bazelisk, Python 3, `sudo`, and support for Linux namespaces. After fetching dependencies, run `python3 tools/ci/bazel_checks.py prepare-sandbox`, `python3 tools/ci/bazel_checks.py build-offline`, and `python3 tools/ci/bazel_checks.py test` from the repository root.
+For a clean worker, follow [Clean Linux worker verification](#clean-linux-worker-verification)
+above, keeping online preparation separate from diagnostics and offline checks.
 
 See [AGENTS.md](AGENTS.md) for shared skills and the project workflow.
