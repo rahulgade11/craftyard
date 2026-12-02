@@ -13,7 +13,8 @@ entry point disables bytecode writes. All Git lookups have a two-second timeout.
 Run separate build/test commands for actual verification.
 
 Local prerequisites include Git, Bazelisk on PATH, Python 3.11 or newer for the
-CLI, and readable pinned checkout metadata. An older Python that can run this
+CLI, readable pinned checkout metadata, required instructions and verified
+shared workflow skill instructions. An older Python that can run this
 diagnostic is reported as blocked, not silently treated as the workspace
 toolchain.
 
@@ -66,5 +67,42 @@ uninspected stores (`unknown`). Presence remains `authority: unverified`.
 No provider credential is required. Git errors are replaced with fixed safe
 messages, never raw stderr or credential-bearing remote URLs. Git reads disable
 optional locks, inherited Git overrides, system/global Git config and lazy
-fetching. Instruction and skill provenance collectors are a separate part of
-the issue-23 implementation.
+fetching.
+
+## Instructions and shared skill provenance
+
+The bounded instruction population is checkout-root `AGENTS.md`,
+`~/.factory/AGENTS.md` and
+`~/.local/share/agent-skills/session-instructions.md`. Each must be readable,
+nonempty UTF-8; `instructions.repository`, `instructions.factory` and
+`instructions.session` report the path and observed SHA-256 without printing
+instruction contents. A failure stops the dependent skill assessment.
+
+The selected shared workflow skills are `spec-writing`, `implementation-planning`,
+`issue-creation`, `project-workflow`, `factory-run`, `pr-creation`, `pr-review`,
+`change-validation` and `premerge-review-routing`. This checks availability for
+the shared engineering workflow, not execution of any skill or review.
+
+`skill.<name>` reports `required_revision`, manifest `observed_revision`,
+`selection`, and expected/observed SHA-256 for `SKILL.md` and Markdown companions.
+The trusted skill Git tree defines the companion population, not a potentially
+incomplete manifest (at most 64 Markdown files per selected skill). Entry-point
+links to missing local Markdown companions also block readiness. Unrelated
+links, other skills and non-instruction assets are not inspected.
+
+Explicit full Git SHA links in repository instructions take precedence over
+floating links regardless of link order, and over global/session pins. Conflicting
+pins in the same source block the skill. Otherwise global/session explicit pins
+apply, or a floating reference uses the actual installed manifest revision.
+The diagnostic reads expected bytes from that exact revision's local Git objects.
+It looks in `~/shared-agent-skills`, then the checkout's sibling
+`shared-agent-skills` if the first checkout is absent; it never accepts a checkout
+path supplied by the manifest. Installed bytes come from `~/.factory/skills`,
+and revision/file declarations from `~/.local/share/agent-skills/manifest.json`.
+
+Installed revision, manifest hashes and actual bytes must all match the required
+local objects. A manifest revision alone is not byte proof. Missing/unreadable
+files, malformed manifests, unavailable objects or skills, changed companions,
+wrong revisions and bounded Git failures are actionable blockers (exit 1).
+No fetching, installation or substitution occurs. `workflow_executed: false`
+remains explicit even when integrity passes.

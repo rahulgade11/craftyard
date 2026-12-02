@@ -12,25 +12,12 @@ from pathlib import Path
 import platform
 import re
 import shutil
-import stat
-import subprocess
 
+from readiness_io import LookupFailure, check, git_output, read_text
+from readiness_instructions import collect_instructions
 
-LOOKUP_TIMEOUT = 2
-MAX_INPUT_BYTES = 1024 * 1024
 IDENTITY_SPEC = "docs/specs/in-memory-kv.md"
 IDENTITY_TITLE = "# Namespaced in-memory key-value database"
-
-
-class LookupFailure(Exception):
-    """A safe, constant diagnostic, never raw tool output."""
-
-
-def check(identity, status, reason, remediation="", details=None):
-    return {
-        "id": identity, "status": status, "reason": reason,
-        "remediation": remediation, "details": details or {},
-    }
 
 
 def report(checks, repository=None, invalid=False):
@@ -46,38 +33,6 @@ def report(checks, repository=None, invalid=False):
             "build", "tests", "publication_authority", "linux_isolation",
         )},
     }
-
-
-def git_output(directory, args, env):
-    """Only local object/root reads; ignore inherited Git redirection/config."""
-    git = shutil.which("git", path=env.get("PATH", os.defpath))
-    if git is None:
-        raise LookupFailure("Git executable is missing")
-    local_env = {key: value for key, value in env.items() if not key.startswith("GIT_")}
-    local_env.update({
-        "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
-        "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0",
-        "GIT_NO_LAZY_FETCH": "1", "GIT_NO_REPLACE_OBJECTS": "1",
-    })
-    try:
-        result = subprocess.run(
-            [git, "--no-pager", "-c", "core.fsmonitor=false", *args],
-            cwd=directory, env=local_env, stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-            timeout=LOOKUP_TIMEOUT, check=False,
-        )
-    except subprocess.TimeoutExpired:
-        raise LookupFailure("Git lookup timeout (2 seconds)") from None
-    except OSError:
-        raise LookupFailure("Git lookup could not execute") from None
-    if result.returncode:
-        raise LookupFailure("Git lookup failed; checkout or required local objects unavailable")
-    if len(result.stdout) > MAX_INPUT_BYTES:
-        raise LookupFailure("Git lookup returned oversized metadata")
-    try:
-        return result.stdout.decode("utf-8").strip()
-    except UnicodeError:
-        raise LookupFailure("Git lookup returned invalid metadata encoding") from None
 
 
 def literal_keywords(call):
@@ -120,16 +75,6 @@ def discover_repository(directory, env):
     if not valid:
         raise LookupFailure("Checkout does not meet the committed Craftyard identity rule")
     return {"root": str(root), "head": head, "identity_rule": "committed_module_and_spec"}
-
-
-def read_text(path):
-    if not stat.S_ISREG(path.stat().st_mode):
-        raise ValueError("Required input is not a regular file")
-    with path.open("rb") as stream:
-        content = stream.read(MAX_INPUT_BYTES + 1)
-    if len(content) > MAX_INPUT_BYTES:
-        raise ValueError("Required input is too large")
-    return content.decode("utf-8")
 
 
 def collect_metadata(root):
@@ -213,6 +158,7 @@ def diagnose(directory, env=None):
         check("repository", "pass", "Invocation checkout and committed identity resolved"),
         *collect_tools(env),
         collect_metadata(Path(repository["root"])),
+        *collect_instructions(Path(repository["root"]), env),
         collect_credentials(env),
     ]
     return report(checks, repository)

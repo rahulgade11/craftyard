@@ -21,6 +21,11 @@ python = use_extension("@rules_python//python/extensions:python.bzl", "python")
 python.toolchain(python_version = "3.11", is_default = True)
 '''
 SPEC = "# Namespaced in-memory key-value database\n"
+SKILLS = (
+    "spec-writing", "implementation-planning", "issue-creation", "project-workflow",
+    "factory-run", "pr-creation", "pr-review", "change-validation",
+    "premerge-review-routing",
+)
 
 
 class ReadinessTest(unittest.TestCase):
@@ -51,8 +56,45 @@ class ReadinessTest(unittest.TestCase):
         spec = self.repo / "docs/specs/in-memory-kv.md"
         spec.parent.mkdir(parents=True)
         spec.write_text(SPEC)
-        (self.repo / "AGENTS.md").write_text("# Fixture instructions\n")
+        self.install_skills()
+        (self.repo / "AGENTS.md").write_text(self.instructions())
         self.commit_fixture()
+
+    def install_skills(self):
+        self.shared = self.home / "shared-agent-skills"
+        self.shared.mkdir()
+        self.git("init", "-q", str(self.shared), cwd=self.base)
+        self.installed = self.home / ".factory/skills"
+        self.manifest = self.home / ".local/share/agent-skills/manifest.json"
+        self.manifest.parent.mkdir(parents=True)
+        (self.manifest.parent / "session-instructions.md").write_text("# Session workflows\n")
+        self.installed.mkdir(parents=True)
+        (self.home / ".factory/AGENTS.md").write_text("# Global workflows\n")
+        records = {}
+        for name in SKILLS:
+            directory = self.shared / "skills" / name
+            directory.mkdir(parents=True)
+            (directory / "SKILL.md").write_text(f"# {name}\n")
+            if name == "pr-review":
+                (directory / "references").mkdir()
+                (directory / "references/code.md").write_text("# Required companion\n")
+                (directory / "SKILL.md").write_text("# Review\nRead [code](references/code.md).\n")
+            shutil.copytree(directory, self.installed / name)
+            records[name] = {"files": {
+                str(path.relative_to(directory)): hashlib.sha256(path.read_bytes()).hexdigest()
+                for path in directory.rglob("*") if path.is_file()
+            }}
+        self.revision = self.commit_fixture(cwd=self.shared)
+        for entry in records.values():
+            entry["revision"] = self.revision
+        self.manifest.write_text(json.dumps({"skills": records}))
+
+    def instructions(self):
+        return "# Fixture instructions\n" + "\n".join(
+            f"[{name}](https://github.com/rahulgade11/shared-agent-skills/blob/"
+            f"{self.revision if name in ('change-validation', 'premerge-review-routing') else 'main'}"
+            f"/skills/{name}/SKILL.md)" for name in SKILLS
+        )
 
     def executable(self, name, body):
         path = self.bin / name
@@ -268,6 +310,242 @@ class ReadinessTest(unittest.TestCase):
         check = self.checks(report)["metadata"]
         self.assertEqual(check["status"], "blocked")
         self.assertNotIn("private-error-canary", json.dumps(report))
+
+    def assert_blocked(self, identity, report, code=1):
+        self.assertEqual(report["exit_code"], code)
+        self.assertFalse(report["ready"])
+        result = self.checks(report)[identity]
+        self.assertEqual(result["status"], "blocked")
+        self.assertTrue(result["remediation"])
+        return result
+
+    def test_required_instructions_report_availability_and_content(self):
+        code, report = self.cli()
+        self.assertEqual(code, 0)
+        for identity, path in (
+            ("instructions.repository", self.repo / "AGENTS.md"),
+            ("instructions.factory", self.home / ".factory/AGENTS.md"),
+            ("instructions.session", self.manifest.parent / "session-instructions.md"),
+        ):
+            result = self.checks(report)[identity]
+            self.assertEqual(result["status"], "pass")
+            self.assertEqual(result["details"]["sha256"], hashlib.sha256(path.read_bytes()).hexdigest())
+            original = path.read_bytes()
+            path.unlink()
+            code, broken = self.cli()
+            self.assertEqual(code, 1)
+            self.assert_blocked(identity, broken)
+            self.assert_blocked("skills", broken)
+            path.write_bytes(original)
+
+    def test_unreadable_instructions_and_skill_bytes_stop_dependents(self):
+        import readiness
+        original = Path.open
+        for target, identity in (
+            (self.repo / "AGENTS.md", "instructions.repository"),
+            (self.home / ".factory/AGENTS.md", "instructions.factory"),
+            (self.manifest.parent / "session-instructions.md", "instructions.session"),
+            (self.installed / "pr-review/references/code.md", "skill.pr-review"),
+            (self.manifest, "skills"),
+        ):
+            with self.subTest(identity=identity):
+                def deny(path, *args, **kwargs):
+                    if path == target:
+                        raise PermissionError("private-instruction-canary")
+                    return original(path, *args, **kwargs)
+                with patch.object(Path, "open", deny):
+                    report = readiness.diagnose(self.repo, self.env)
+                self.assert_blocked(identity, report)
+                self.assertNotIn("private-instruction-canary", json.dumps(report))
+
+    def test_skill_provenance_records_observed_revisions_and_trusted_hashes(self):
+        code, report = self.cli()
+        self.assertEqual(code, 0)
+        for name in SKILLS:
+            result = self.checks(report)["skill." + name]
+            self.assertEqual(result["status"], "pass")
+            details = result["details"]
+            self.assertEqual(details["observed_revision"], self.revision)
+            self.assertEqual(details["required_revision"], self.revision)
+            self.assertEqual(details["selection"], "repository_pin" if name in (
+                "change-validation", "premerge-review-routing",
+            ) else "installed_revision")
+            for item in details["files"]:
+                self.assertEqual(item["expected_sha256"], item["observed_sha256"])
+                self.assertEqual(item["status"], "pass")
+            self.assertFalse(details["workflow_executed"])
+        self.assertFalse(self.action.exists())
+
+    def test_explicit_pin_wins_over_floating_links_and_wrong_manifest_revision(self):
+        # A different available commit with identical skill bytes is still the wrong revision.
+        (self.shared / "unrelated").write_text("new revision\n")
+        other = self.commit_fixture(cwd=self.shared)
+        manifest = json.loads(self.manifest.read_text())
+        manifest["skills"]["pr-review"]["revision"] = other
+        self.manifest.write_text(json.dumps(manifest))
+        floating = self.instructions()
+        explicit = (
+            f"\n[review pin](https://github.com/rahulgade11/shared-agent-skills/blob/"
+            f"{self.revision}/skills/pr-review/SKILL.md)\n"
+        )
+        # Test both link orders, not last-link-wins.
+        for content in (floating + explicit, explicit + floating):
+            (self.repo / "AGENTS.md").write_text(content)
+            code, report = self.cli()
+            self.assertEqual(code, 1)
+            result = self.assert_blocked("skill.pr-review", report)
+            self.assertEqual(result["details"]["required_revision"], self.revision)
+            self.assertEqual(result["details"]["observed_revision"], other)
+        # Repository pin outranks a different global pin too.
+        (self.home / ".factory/AGENTS.md").write_text(explicit.replace(self.revision, other))
+        code, report = self.cli()
+        self.assertEqual(code, 1)
+        self.assertEqual(self.checks(report)["skill.pr-review"]["details"]["required_revision"],
+                         self.revision)
+
+    def test_changed_entry_and_required_companion_cannot_be_hidden_by_manifest(self):
+        for relative in ("SKILL.md", "references/code.md"):
+            with self.subTest(relative=relative):
+                path = self.installed / "pr-review" / relative
+                original = path.read_bytes()
+                original_manifest = self.manifest.read_bytes()
+                path.write_bytes(original + b"changed bytes\n")
+                manifest = json.loads(original_manifest)
+                manifest["skills"]["pr-review"]["files"][relative] = hashlib.sha256(path.read_bytes()).hexdigest()
+                self.manifest.write_text(json.dumps(manifest))
+                before = self.inventory()
+                code, report = self.cli()
+                self.assertEqual(code, 1)
+                result = self.assert_blocked("skill.pr-review", report)
+                files = {item["path"]: item for item in result["details"]["files"]}
+                self.assertEqual(files[relative]["status"], "blocked")
+                self.assertNotEqual(files[relative]["expected_sha256"], files[relative]["observed_sha256"])
+                self.assertEqual(before, self.inventory())
+                path.write_bytes(original)
+                self.manifest.write_bytes(original_manifest)
+        # Removing a companion from the manifest must not remove the obligation.
+        manifest = json.loads(self.manifest.read_text())
+        del manifest["skills"]["pr-review"]["files"]["references/code.md"]
+        self.manifest.write_text(json.dumps(manifest))
+        (self.installed / "pr-review/references/code.md").unlink()
+        code, report = self.cli()
+        self.assertEqual(code, 1)
+        self.assert_blocked("skill.pr-review", report)
+
+    def test_missing_skill_entry_installed_file_and_local_object_are_actionable(self):
+        original_manifest = self.manifest.read_bytes()
+        for mutation in ("entry", "file", "object", "shared"):
+            with self.subTest(mutation=mutation):
+                manifest = json.loads(original_manifest)
+                entry = self.installed / "pr-review/SKILL.md"
+                original = entry.read_bytes()
+                if mutation == "entry":
+                    del manifest["skills"]["pr-review"]
+                elif mutation == "file":
+                    entry.unlink()
+                elif mutation == "object":
+                    manifest["skills"]["pr-review"]["revision"] = "0" * 40
+                else:
+                    (self.shared / ".git").rename(self.shared / "saved-git")
+                self.manifest.write_text(json.dumps(manifest))
+                before = self.inventory()
+                code, report = self.cli()
+                self.assertEqual(code, 1)
+                self.assertTrue(any(c["status"] == "blocked" and c["remediation"]
+                                    for c in report["checks"] if c["id"].startswith("skill")))
+                self.assertEqual(before, self.inventory())
+                self.assertFalse(self.action.exists())
+                entry.write_bytes(original)
+                if mutation == "shared":
+                    (self.shared / "saved-git").rename(self.shared / ".git")
+                self.manifest.write_bytes(original_manifest)
+
+    def test_manifest_missing_malformed_shapes_and_revisions_are_structured(self):
+        original = self.manifest.read_bytes()
+        for value in (None, b"{", b"[]", b'{"skills":[]}', b'{"skills":{"pr-review":null}}',
+                      original.replace(self.revision.encode(), b"not-a-revision")):
+            with self.subTest(value=value is None):
+                if value is None:
+                    self.manifest.unlink()
+                else:
+                    self.manifest.write_bytes(value)
+                code, report = self.cli()
+                self.assertEqual(code, 1)
+                self.assertTrue(any(c["status"] == "blocked" and c["remediation"]
+                                    for c in report["checks"] if c["id"].startswith("skill")))
+                self.manifest.write_bytes(original)
+
+    def test_shared_git_error_and_timeout_are_bounded_private_and_read_only(self):
+        for body, expected in (
+            ('echo unsafe-shared-secret >&2\nexit 1\n', "failed"),
+            ('exec /bin/sleep 10\n', "timeout"),
+        ):
+            self.executable("git", f'if [ "$PWD" = "{self.shared}" ]; then\n{body}fi\nexec "{GIT}" "$@"\n')
+            before = self.inventory()
+            start = time.monotonic()
+            code, report = self.cli()
+            self.assertLess(time.monotonic() - start, 5)
+            self.assertEqual(code, 1)
+            result = self.assert_blocked("skills", report)
+            self.assertIn(expected, result["reason"])
+            self.assertNotIn("unsafe-shared-secret", json.dumps(report))
+            self.assertEqual(before, self.inventory())
+            self.assertFalse(self.action.exists())
+
+    def test_absent_required_pin_and_absent_trusted_skill_stop_assessment(self):
+        original = (self.repo / "AGENTS.md").read_text()
+        (self.repo / "AGENTS.md").write_text(original.replace(self.revision, "0" * 40))
+        code, report = self.cli()
+        self.assertEqual(code, 1)
+        result = self.assert_blocked("skill.change-validation", report)
+        self.assertEqual(result["details"]["required_revision"], "0" * 40)
+        self.assertEqual(result["details"]["observed_revision"], self.revision)
+        (self.repo / "AGENTS.md").write_text(original)
+        (self.shared / "skills/pr-review/SKILL.md").unlink()
+        other = self.commit_fixture(cwd=self.shared)
+        manifest = json.loads(self.manifest.read_text())
+        manifest["skills"]["pr-review"]["revision"] = other
+        self.manifest.write_text(json.dumps(manifest))
+        code, report = self.cli()
+        self.assertEqual(code, 1)
+        self.assert_blocked("skill.pr-review", report)
+
+    def test_required_companion_missing_from_trusted_revision_does_not_pass(self):
+        # The entry point still requires this file, even if omitted by both tree and manifest.
+        (self.shared / "skills/pr-review/references/code.md").unlink()
+        other = self.commit_fixture(cwd=self.shared)
+        manifest = json.loads(self.manifest.read_text())
+        manifest["skills"]["pr-review"]["revision"] = other
+        del manifest["skills"]["pr-review"]["files"]["references/code.md"]
+        self.manifest.write_text(json.dumps(manifest))
+        (self.installed / "pr-review/references/code.md").unlink()
+        code, report = self.cli()
+        self.assertEqual(code, 1)
+        self.assert_blocked("skill.pr-review", report)
+
+    def test_manifest_tree_object_is_not_an_observed_commit_revision(self):
+        manifest = json.loads(self.manifest.read_text())
+        manifest["skills"]["pr-review"]["revision"] = self.git(
+            "rev-parse", "HEAD^{tree}", cwd=self.shared,
+        )
+        self.manifest.write_text(json.dumps(manifest))
+        code, report = self.cli()
+        self.assertEqual(code, 1)
+        self.assert_blocked("skill.pr-review", report)
+
+    def test_unreadable_shared_checkout_discovery_is_structured(self):
+        import readiness
+        original = Path.exists
+
+        def deny(path):
+            if path == self.shared / ".git":
+                raise PermissionError("private-discovery-canary")
+            return original(path)
+
+        with patch.object(Path, "exists", deny):
+            report = readiness.diagnose(self.repo, self.env)
+        self.assert_blocked("skills", report)
+        self.assertNotIn("private-discovery-canary", json.dumps(report))
 
 
 if __name__ == "__main__":
