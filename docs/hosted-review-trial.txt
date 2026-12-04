@@ -1,0 +1,1 @@
+This disposable fixture checks whether a ready pull request receives a review comment for its exact commit.
