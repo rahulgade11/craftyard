@@ -1,0 +1,6 @@
+# Force a real build spawn; the current Python-only build actions are internal.
+genrule(
+    name = "build_probe",
+    outs = ["spawn-proof.txt"],
+    cmd = "printf '%s\\n' 'spike build spawn ran' > \"$@\"",
+)
