@@ -1,0 +1,27 @@
+load("@rules_python//python:defs.bzl", "py_test")
+
+py_test(
+    name = "harness_test",
+    size = "small",
+    srcs = [
+        "benchmark.py",
+        "fixture_server.py",
+        "fixtures.py",
+        "harness_test.py",
+        "verifier.py",
+    ],
+    imports = ["."],
+)
+
+py_test(
+    name = "pilot_test",
+    size = "small",
+    srcs = [
+        "fixture_mcp.py",
+        "fixtures.py",
+        "pilot.py",
+        "pilot_test.py",
+        "worker.py",
+    ],
+    imports = ["."],
+)
