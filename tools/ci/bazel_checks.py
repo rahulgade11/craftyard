@@ -23,13 +23,19 @@ def verify_checkout(base, head):
 
 
 def prepare_sandbox():
+    """Prepare the sandbox executable used by the existing CI job."""
     install_base = subprocess.check_output(
         [*BAZEL, "info", "install_base"], text=True
     ).strip()
-    sandbox = Path(install_base) / "linux-sandbox"
+    if ensure_sandbox(Path(install_base) / "linux-sandbox"):
+        subprocess.run([*BAZEL, "shutdown"], check=True)
+
+
+def ensure_sandbox(sandbox):
+    """Probe the given executable and report whether AppArmor needed a profile."""
     probe = [str(sandbox), "/bin/true"]
     if subprocess.run(probe, check=False).returncode == 0:
-        return
+        return False
 
     if shutil.which("setfattr") is None:
         subprocess.run(["sudo", "apt-get", "update"], check=True)
@@ -50,7 +56,7 @@ def prepare_sandbox():
     )
     subprocess.run(["sudo", "apparmor_parser", "-r"], input=profile, text=True, check=True)
     subprocess.run(probe, check=True)
-    subprocess.run([*BAZEL, "shutdown"], check=True)
+    return True
 
 
 def build_without_network():
