@@ -395,3 +395,10 @@ For a clean worker, follow [Clean Linux worker verification](#clean-linux-worker
 above, keeping online preparation separate from diagnostics and offline checks.
 
 See [AGENTS.md](AGENTS.md) for shared skills and the project workflow.
+
+## Software factory planning
+
+The [factory requirements](docs/specs/software-factory.md) assess current gaps.
+The [platform spike](docs/spikes/factory-platform-selection.md) compares Factory Missions
+and OpenHands; its live agent trials are pending. See the
+[implementation plan](docs/plans/software-factory.md) for the proposed sequence.
